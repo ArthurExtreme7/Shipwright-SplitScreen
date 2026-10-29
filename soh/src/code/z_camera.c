@@ -807,6 +807,9 @@ s16 Camera_GetCamDataSetting(Camera* camera, s32 camDataIdx) {
  * Returns the scene camera info for the current camera data index
  */
 Vec3s* Camera_GetCamBGData(Camera* camera) {
+    if (camera->camDataIdx < 0) {
+        return NULL;
+    }
     return func_80041C10(&camera->play->colCtx, camera->camDataIdx, BGCHECK_SCENE);
 }
 
@@ -2332,6 +2335,11 @@ s32 Camera_Normal2(Camera* camera) {
         case 0x14:
         case 0x19:
             bgData = Camera_GetCamBGData(camera);
+            if (bgData == NULL) {
+                camera->animState = 1;
+                camera->yawUpdateRateInv = 50.0f;
+                break;
+            }
             Camera_Vec3sToVec3f(&anim->unk_00, &BGCAM_POS(bgData));
             anim->unk_20 = BGCAM_ROT(bgData).x;
             anim->unk_22 = BGCAM_ROT(bgData).y;
@@ -4445,14 +4453,18 @@ s32 Camera_KeepOn0(Camera* camera) {
         Camera_CopyPREGToModeValues(camera);
     }
     sceneCamData = Camera_GetCamBGData(camera);
-    Camera_Vec3sToVec3f(eyeNext, &BGCAM_POS(sceneCamData));
-    *eye = *eyeNext;
+    if (sceneCamData != NULL) {
+        Camera_Vec3sToVec3f(eyeNext, &BGCAM_POS(sceneCamData));
+        *eye = *eyeNext;
 
-    sceneCamRot = BGCAM_ROT(sceneCamData); // unused
-    (void)sceneCamRot;                     // suppresses set but unused warning
+        sceneCamRot = BGCAM_ROT(sceneCamData);
+        (void)sceneCamRot;
 
-    fov = BGCAM_FOV(sceneCamData);
-    if (fov == -1) {
+        fov = BGCAM_FOV(sceneCamData);
+        if (fov == -1) {
+            fov = 6000;
+        }
+    } else {
         fov = 6000;
     }
 
@@ -4511,9 +4523,15 @@ s32 Camera_Fixed1(Camera* camera) {
     if (RELOAD_PARAMS) {
         CameraModeValue* values = sCameraSettings[camera->setting].cameraModes[camera->mode].values;
         scenePosData = Camera_GetCamBGData(camera);
-        Camera_Vec3sToVec3f(&anim->eyePosRotTarget.pos, &BGCAM_POS(scenePosData));
-        anim->eyePosRotTarget.rot = BGCAM_ROT(scenePosData);
-        anim->fov = BGCAM_FOV(scenePosData);
+        if (scenePosData != NULL) {
+            Camera_Vec3sToVec3f(&anim->eyePosRotTarget.pos, &BGCAM_POS(scenePosData));
+            anim->eyePosRotTarget.rot = BGCAM_ROT(scenePosData);
+            anim->fov = BGCAM_FOV(scenePosData);
+        } else {
+            anim->eyePosRotTarget.pos = *eye;
+            anim->eyePosRotTarget.rot.x = anim->eyePosRotTarget.rot.y = anim->eyePosRotTarget.rot.z = 0;
+            anim->fov = -1;
+        }
         fixd1->unk_00 = NEXTPCT * playerHeight;
         fixd1->lerpStep = NEXTPCT;
         fixd1->fov = NEXTSETTING;
@@ -4662,11 +4680,18 @@ s32 Camera_Fixed3(Camera* camera) {
     if (RELOAD_PARAMS) {
         CameraModeValue* values = sCameraSettings[camera->setting].cameraModes[camera->mode].values;
         fixd3->interfaceFlags = NEXTSETTING;
-        Camera_Vec3sToVec3f(eyeNext, &BGCAM_POS(sceneCamData));
-        *eye = *eyeNext;
-        anim->rot = BGCAM_ROT(sceneCamData);
-        anim->fov = BGCAM_FOV(sceneCamData);
-        anim->jfifId = BGCAM_JFIFID(sceneCamData);
+        if (sceneCamData != NULL) {
+            Camera_Vec3sToVec3f(eyeNext, &BGCAM_POS(sceneCamData));
+            *eye = *eyeNext;
+            anim->rot = BGCAM_ROT(sceneCamData);
+            anim->fov = BGCAM_FOV(sceneCamData);
+            anim->jfifId = BGCAM_JFIFID(sceneCamData);
+        } else {
+            *eyeNext = *eye;
+            anim->rot.x = anim->rot.y = anim->rot.z = 0;
+            anim->fov = 6000;
+            anim->jfifId = -1;
+        }
         if (anim->fov == -1) {
             anim->fov = 6000;
         }
@@ -5098,16 +5123,23 @@ s32 Camera_Data4(Camera* camera) {
         data4->fov = NEXTSETTING;
         data4->interfaceFlags = NEXTSETTING;
         sceneCamData = Camera_GetCamBGData(camera);
-        Camera_Vec3sToVec3f(&initParams->eyePosRot.pos, &BGCAM_POS(sceneCamData));
-        initParams->eyePosRot.rot = BGCAM_ROT(sceneCamData);
-        fov = BGCAM_FOV(sceneCamData);
-        initParams->fov = fov;
-        if (fov != -1) {
-            data4->fov = initParams->fov < 361 ? initParams->fov : PCT(initParams->fov);
-        }
+        if (sceneCamData != NULL) {
+            Camera_Vec3sToVec3f(&initParams->eyePosRot.pos, &BGCAM_POS(sceneCamData));
+            initParams->eyePosRot.rot = BGCAM_ROT(sceneCamData);
+            fov = BGCAM_FOV(sceneCamData);
+            initParams->fov = fov;
+            if (fov != -1) {
+                data4->fov = initParams->fov < 361 ? initParams->fov : PCT(initParams->fov);
+            }
 
-        initParams->jfifId = BGCAM_JFIFID(sceneCamData);
-        *eye = initParams->eyePosRot.pos;
+            initParams->jfifId = BGCAM_JFIFID(sceneCamData);
+            *eye = initParams->eyePosRot.pos;
+        } else {
+            initParams->eyePosRot.pos = *eye;
+            initParams->eyePosRot.rot.x = initParams->eyePosRot.rot.y = initParams->eyePosRot.rot.z = 0;
+            initParams->fov = -1;
+            initParams->jfifId = -1;
+        }
     }
 
     if (R_RELOAD_CAM_PARAMS) {
@@ -5363,13 +5395,15 @@ s32 Camera_Unique3(Camera* camera) {
                 break;
             }
             temp_v0_2 = Camera_GetCamBGData(camera);
-            Camera_Vec3sToVec3f(&camera->eyeNext, &BGCAM_POS(temp_v0_2));
-            camera->eye = camera->eyeNext;
-            sp4C = BGCAM_ROT(temp_v0_2);
-            sp60.r = 100.0f;
-            sp60.yaw = sp4C.y;
-            sp60.pitch = -sp4C.x;
-            Camera_Vec3fVecSphGeoAdd(at, &camera->eye, &sp60);
+            if (temp_v0_2 != NULL) {
+                Camera_Vec3sToVec3f(&camera->eyeNext, &BGCAM_POS(temp_v0_2));
+                camera->eye = camera->eyeNext;
+                sp4C = BGCAM_ROT(temp_v0_2);
+                sp60.r = 100.0f;
+                sp60.yaw = sp4C.y;
+                sp60.pitch = -sp4C.x;
+                Camera_Vec3fVecSphGeoAdd(at, &camera->eye, &sp60);
+            }
             camera->animState++;
 
         case 2:
@@ -5474,25 +5508,29 @@ s32 Camera_Unique0(Camera* camera) {
         func_80043B60(camera);
         camera->unk_14C &= ~4;
         sceneCamData = Camera_GetCamBGData(camera);
-        Camera_Vec3sToVec3f(&anim->sceneCamPosPlayerLine.a, &BGCAM_POS(sceneCamData));
+        if (sceneCamData == NULL) {
+            camera->animState++;
+        } else {
+            Camera_Vec3sToVec3f(&anim->sceneCamPosPlayerLine.a, &BGCAM_POS(sceneCamData));
 
-        *eye = camera->eyeNext = anim->sceneCamPosPlayerLine.a;
-        sceneCamRot = BGCAM_ROT(sceneCamData);
-        fov = BGCAM_FOV(sceneCamData);
-        if (fov != -1) {
-            camera->fov = fov < 361 ? fov : PCT(fov);
+            *eye = camera->eyeNext = anim->sceneCamPosPlayerLine.a;
+            sceneCamRot = BGCAM_ROT(sceneCamData);
+            fov = BGCAM_FOV(sceneCamData);
+            if (fov != -1) {
+                camera->fov = fov < 361 ? fov : PCT(fov);
+            }
+            anim->animTimer = BGCAM_JFIFID(sceneCamData);
+            if (anim->animTimer == -1) {
+                anim->animTimer = uniq0->doorParams.timer1 + uniq0->doorParams.timer2;
+            }
+            atPlayerOffset.r = OLib_Vec3fDist(&playerPosWithOffset, eye);
+            atPlayerOffset.yaw = sceneCamRot.y;
+            atPlayerOffset.pitch = -sceneCamRot.x;
+            OLib_VecSphGeoToVec3f(&anim->sceneCamPosPlayerLine.b, &atPlayerOffset);
+            Math3D_LineClosestToPoint(&anim->sceneCamPosPlayerLine, &playerPosRot->pos, &camera->at);
+            anim->initalPos = playerPosRot->pos;
+            camera->animState++;
         }
-        anim->animTimer = BGCAM_JFIFID(sceneCamData);
-        if (anim->animTimer == -1) {
-            anim->animTimer = uniq0->doorParams.timer1 + uniq0->doorParams.timer2;
-        }
-        atPlayerOffset.r = OLib_Vec3fDist(&playerPosWithOffset, eye);
-        atPlayerOffset.yaw = sceneCamRot.y;
-        atPlayerOffset.pitch = -sceneCamRot.x;
-        OLib_VecSphGeoToVec3f(&anim->sceneCamPosPlayerLine.b, &atPlayerOffset);
-        Math3D_LineClosestToPoint(&anim->sceneCamPosPlayerLine, &playerPosRot->pos, &camera->at);
-        anim->initalPos = playerPosRot->pos;
-        camera->animState++;
     }
 
     if (player->stateFlags1 & PLAYER_STATE1_IN_CUTSCENE) {
@@ -5637,22 +5675,27 @@ s32 Camera_Unique7(Camera* camera) {
     }
 
     sceneCamData = Camera_GetCamBGData(camera);
+    if (sceneCamData != NULL) {
+        Camera_Vec3sToVec3f(eyeNext, &BGCAM_POS(sceneCamData));
+        *eye = *eyeNext;
+        sceneCamRot = BGCAM_ROT(sceneCamData);
+        (void)sceneCamRot;
 
-    Camera_Vec3sToVec3f(eyeNext, &BGCAM_POS(sceneCamData));
-    *eye = *eyeNext;
-    sceneCamRot = BGCAM_ROT(sceneCamData); // unused
-    (void)sceneCamRot;                     // suppresses set but unused warning
+        OLib_Vec3fDiffToVecSphGeo(&playerPosEyeOffset, eye, &playerPosRot->pos);
 
-    OLib_Vec3fDiffToVecSphGeo(&playerPosEyeOffset, eye, &playerPosRot->pos);
+        fov = BGCAM_FOV(sceneCamData);
+        if (fov == -1) {
+            fov = uniq7->fov * 100.0f;
+        }
 
-    // fov actually goes unused since it's hard set later on.
-    fov = BGCAM_FOV(sceneCamData);
-    if (fov == -1) {
+        if (fov < 361) {
+            fov *= 100;
+        }
+    } else {
         fov = uniq7->fov * 100.0f;
-    }
-
-    if (fov < 361) {
-        fov *= 100;
+        if (fov < 361) {
+            fov *= 100;
+        }
     }
 
     sCameraInterfaceFlags = uniq7->interfaceFlags;
@@ -5669,8 +5712,10 @@ s32 Camera_Unique7(Camera* camera) {
 
     // 0x7D0 ~ 10.98 degres.
     unk08->unk_00.x = Camera_LERPFloorS(playerPosEyeOffset.yaw, unk08->unk_00.x, 0.4f, 0x7D0);
-    playerPosEyeOffset.pitch =
-        -BGCAM_ROT(sceneCamData).x * Math_CosS(playerPosEyeOffset.yaw - BGCAM_ROT(sceneCamData).y);
+    if (sceneCamData != NULL) {
+        playerPosEyeOffset.pitch =
+            -BGCAM_ROT(sceneCamData).x * Math_CosS(playerPosEyeOffset.yaw - BGCAM_ROT(sceneCamData).y);
+    }
     Camera_Vec3fVecSphGeoAdd(at, eye, &playerPosEyeOffset);
     camera->unk_14C |= 0x400;
     return true;
@@ -7240,15 +7285,21 @@ s32 Camera_Special6(Camera* camera) {
     OLib_Vec3fDiffToVecSphGeo(&eyeAtOffset, eye, at);
 
     sceneCamData = Camera_GetCamBGData(camera);
-    Camera_Vec3sToVec3f(&sceneCamPos, &BGCAM_POS(sceneCamData));
-    sceneCamRot = BGCAM_ROT(sceneCamData);
-    fov = BGCAM_FOV(sceneCamData);
-    if (fov == -1) {
-        fov = 6000;
-    }
+    if (sceneCamData != NULL) {
+        Camera_Vec3sToVec3f(&sceneCamPos, &BGCAM_POS(sceneCamData));
+        sceneCamRot = BGCAM_ROT(sceneCamData);
+        fov = BGCAM_FOV(sceneCamData);
+        if (fov == -1) {
+            fov = 6000;
+        }
 
-    if (fov < 361) {
-        fov *= 100;
+        if (fov < 361) {
+            fov *= 100;
+        }
+    } else {
+        sceneCamPos = *eyeNext;
+        sceneCamRot.x = sceneCamRot.y = sceneCamRot.z = 0;
+        fov = 6000;
     }
 
     sCameraInterfaceFlags = spec6->interfaceFlags;
@@ -7377,8 +7428,12 @@ s32 Camera_Special9(Camera* camera) {
                 camera->animState++;
                 if (params->interfaceFlags & 1) {
                     camPosData = Camera_GetCamBGData(camera);
-                    Camera_Vec3sToVec3f(eyeNext, &BGCAM_POS(camPosData));
-                    spAC = *eye = *eyeNext;
+                    if (camPosData != NULL) {
+                        Camera_Vec3sToVec3f(eyeNext, &BGCAM_POS(camPosData));
+                        spAC = *eye = *eyeNext;
+                    } else {
+                        *eyeNext = *eye;
+                    }
                 } else {
                     s16 yaw;
 

@@ -122,7 +122,7 @@ void EnBoom_Fly(EnBoom* this, PlayState* play) {
     Vec3f hitPoint;
     s32 pad2;
 
-    player = GET_PLAYER(play);
+    player = Player_GetOwnerForActor(play, &this->actor);
     target = this->moveTo;
 
     // If the boomerang is moving toward a targeted actor, handle setting the proper x and y angle to fly toward it.
@@ -240,7 +240,7 @@ void EnBoom_Fly(EnBoom* this, PlayState* play) {
 
 void EnBoom_Update(Actor* thisx, PlayState* play) {
     EnBoom* this = (EnBoom*)thisx;
-    Player* player = GET_PLAYER(play);
+    Player* player = Player_GetOwnerForActor(play, &this->actor);
 
     if (!(player->stateFlags1 & PLAYER_STATE1_IN_CUTSCENE)) {
         this->actionFunc(this, play);

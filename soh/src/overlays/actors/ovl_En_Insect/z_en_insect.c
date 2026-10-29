@@ -96,7 +96,7 @@ f32 EnInsect_XZDistanceSquared(Vec3f* v1, Vec3f* v2) {
 
 s32 EnInsect_InBottleRange(EnInsect* this, PlayState* play) {
     s32 pad;
-    Player* player = GET_PLAYER(play);
+    Player* player = Actor_GetClosestPlayer(play, &this->actor);
     Vec3f pos;
 
     if (this->actor.xzDistToPlayer < 32.0f) {

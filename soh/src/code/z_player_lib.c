@@ -522,6 +522,42 @@ s32 Player_InCsMode(PlayState* play) {
     return Player_InBlockingCsMode(play, this) || (this->unk_6AD == 4);
 }
 
+Player* Player_GetByControllerPort(PlayState* play, u8 controllerPort) {
+    Actor* actor;
+
+    if (controllerPort <= 1) {
+        return GET_PLAYER(play);
+    }
+
+    actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head;
+    while (actor != NULL) {
+        if ((actor->id == ACTOR_PLAYER) && (actor->update != NULL)) {
+            Player* player = (Player*)actor;
+
+            if (player->isSecondPlayer && (player->controllerPort == controllerPort)) {
+                return player;
+            }
+        }
+
+        actor = actor->next;
+    }
+
+    return GET_PLAYER(play);
+}
+
+Player* Player_GetOwnerForActor(PlayState* play, Actor* actor) {
+    if ((actor != NULL) && (actor->parent != NULL) && (actor->parent->id == ACTOR_PLAYER) &&
+        (actor->parent->update != NULL)) {
+        return (Player*)actor->parent;
+    }
+
+    if (actor != NULL) {
+        return Player_GetByControllerPort(play, actor->home.rot.z);
+    }
+
+    return GET_PLAYER(play);
+}
+
 /**
  * Checks if Player is currently locked onto a hostile actor.
  * `PLAYER_STATE1_HOSTILE_LOCK_ON` controls Player's "battle" response to hostile actors.
@@ -800,16 +836,25 @@ s32 func_8008EF44(PlayState* play, s32 ammo) {
 }
 
 s32 Player_IsBurningStickInRange(PlayState* play, Vec3f* pos, f32 xzRange, f32 yRange) {
-    Player* this = GET_PLAYER(play);
+    Actor* actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head;
     Vec3f diff;
-    s32 pad;
 
-    if ((this->heldItemAction == PLAYER_IA_DEKU_STICK) && (this->unk_860 != 0)) {
-        Math_Vec3f_Diff(&this->meleeWeaponInfo[0].tip, pos, &diff);
-        return ((SQ(diff.x) + SQ(diff.z)) <= SQ(xzRange)) && (0.0f <= diff.y) && (diff.y <= yRange);
-    } else {
-        return false;
+    while (actor != NULL) {
+        if ((actor->id == ACTOR_PLAYER) && (actor->update != NULL)) {
+            Player* player = (Player*)actor;
+
+            if ((player->heldItemAction == PLAYER_IA_DEKU_STICK) && (player->unk_860 != 0)) {
+                Math_Vec3f_Diff(&player->meleeWeaponInfo[0].tip, pos, &diff);
+                if (((SQ(diff.x) + SQ(diff.z)) <= SQ(xzRange)) && (0.0f <= diff.y) && (diff.y <= yRange)) {
+                    return true;
+                }
+            }
+        }
+
+        actor = actor->next;
     }
+
+    return false;
 }
 
 s32 Player_GetStrength(void) {

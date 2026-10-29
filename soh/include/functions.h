@@ -1147,6 +1147,8 @@ void Player_StartAnimMovement(PlayState* play, Player* player, s32 flags);
 s32 Player_InBlockingCsMode(PlayState* play, Player* player);
 s32 Player_TryCsAction(PlayState* play, Actor* actor, s32 csAction);
 s32 Player_InCsMode(PlayState* play);
+Player* Player_GetByControllerPort(PlayState* play, u8 controllerPort);
+Player* Player_GetOwnerForActor(PlayState* play, Actor* actor);
 s32 Player_CheckHostileLockOn(Player* player);
 s32 Player_IsChildWithHylianShield(Player* player);
 s32 Player_ActionToModelGroup(Player* player, s32 actionParam);

@@ -204,7 +204,7 @@ void EnBomChu_UpdateFloorPoly(EnBomChu* this, CollisionPoly* floorPoly, PlayStat
 }
 
 void EnBomChu_WaitForRelease(EnBomChu* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = Player_GetOwnerForActor(play, &this->actor);
 
     if (this->timer != 0) {
         this->timer--;

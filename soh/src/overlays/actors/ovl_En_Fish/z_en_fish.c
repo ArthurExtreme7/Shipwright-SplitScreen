@@ -168,7 +168,7 @@ void EnFish_SetYOffset(EnFish* this) {
 
 s32 EnFish_InBottleRange(EnFish* this, PlayState* play) {
     s32 pad;
-    Player* player = GET_PLAYER(play);
+    Player* player = Actor_GetClosestPlayer(play, &this->actor);
     Vec3f sp1C;
 
     if (this->actor.xzDistToPlayer < 32.0f) {
@@ -322,7 +322,7 @@ void EnFish_Respawning_SetupApproachPlayer(EnFish* this) {
 
 void EnFish_Respawning_ApproachPlayer(EnFish* this, PlayState* play) {
     s32 pad;
-    Player* player = GET_PLAYER(play);
+    Player* player = Actor_GetClosestPlayer(play, &this->actor);
     s32 pad2;
     Vec3f sp38;
     s16 yaw;

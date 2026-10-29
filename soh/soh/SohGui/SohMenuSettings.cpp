@@ -115,7 +115,7 @@ static void ApplyLocalMultiplayerDefaultsIfNeeded() {
     const char* defaultsVersionCvar = CVAR_ENHANCEMENT("LocalMultiplayer.SettingsDefaultsVersion");
     s32 defaultsVersion = CVarGetInteger(defaultsVersionCvar, 0);
 
-    if (defaultsVersion >= 4) {
+    if (defaultsVersion >= 5) {
         return;
     }
 
@@ -149,7 +149,12 @@ static void ApplyLocalMultiplayerDefaultsIfNeeded() {
         CVarSetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.SplitScreenFovBoost"), 15);
     }
 
-    CVarSetInteger(defaultsVersionCvar, 4);
+    if (defaultsVersion < 5) {
+        CVarSetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.HUD.Minimap"), 1);
+        CVarSetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.HUD.Rupees"), 1);
+    }
+
+    CVarSetInteger(defaultsVersionCvar, 5);
 
     Ship::Context::GetInstance()->GetWindow()->GetGui()->SaveConsoleVariablesNextFrame();
 }
@@ -671,6 +676,7 @@ void SohMenu::AddMenuLocalMultiplayer() {
                               "Useful for dungeon room transitions and connected area boundaries.\n\n"
                               "This setting wasn't tested thoroughly, it probably has a lot of issues, use at your "
                               "own risk."));
+    AddWidget(path, "Item System", WIDGET_SEPARATOR_TEXT);
     AddWidget(path, "Custom Item System", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_ENHANCEMENT("LocalMultiplayer.OriginalItemSystem"))
         .PreFunc([](WidgetInfo& info) {
@@ -791,6 +797,7 @@ void SohMenu::AddMenuLocalMultiplayer() {
             "When enabled:\n"
             " - Right stick highlights radial menu items\n"
             " - Left stick remains dedicated to moving."));
+    AddWidget(path, "Item System", WIDGET_SEPARATOR_TEXT);
     AddWidget(path, "Enable Player Pickup and Throw", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_ENHANCEMENT("LocalMultiplayer.PlayerCarry"))
         .PreFunc([](WidgetInfo& info) {
@@ -1038,6 +1045,35 @@ void SohMenu::AddMenuLocalMultiplayer() {
                      .Tooltip("Widens the field of view per viewport in 3- and 4-player split-screen so players can "
                               "see further.\n\nThe boost is applied once for 3-player and twice for 4-player.\n"
                               "Default: 15% (3P: +15%, 4P: +30%)."));
+
+    AddWidget(path, "Show Minimap", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("LocalMultiplayer.HUD.Minimap"))
+        .PreFunc([](WidgetInfo& info) {
+            s32 playerCount = CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.Disable"), 0)
+                                  ? 1
+                                  : CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.PlayerCount"), 2);
+
+            info.options->disabled = playerCount <= 1;
+            info.options->disabledTooltip = "Requires local multiplayer with 2 or more players.";
+        })
+        .Options(CheckboxOptions()
+                     .DefaultValue(true)
+                     .Tooltip("Shows the minimap HUD."));
+
+    AddWidget(path, "Show Rupee Counter", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("LocalMultiplayer.HUD.Rupees"))
+        .PreFunc([](WidgetInfo& info) {
+            s32 playerCount = CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.Disable"), 0)
+                                  ? 1
+                                  : CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.PlayerCount"), 2);
+
+            info.options->disabled = playerCount <= 1;
+            info.options->disabledTooltip = "Requires local multiplayer with 2 or more players.";
+        })
+        .Options(CheckboxOptions()
+                     .DefaultValue(true)
+                     .Tooltip("Shows the rupee counter."));
+
     path = { "Local Multiplayer", "WIP/debug stuff", SECTION_COLUMN_1 };
 
     AddWidget(path, "Scale Room Enemy Spawns by Player Count", WIDGET_CVAR_CHECKBOX)

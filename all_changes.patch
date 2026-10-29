@@ -1,0 +1,767 @@
+diff --git a/soh/include/local_mp_hud_layout.h b/soh/include/local_mp_hud_layout.h
+index 562ef5ecb..69b2b04cb 100644
+--- a/soh/include/local_mp_hud_layout.h
++++ b/soh/include/local_mp_hud_layout.h
+@@ -11,7 +11,9 @@
+ #define LOCAL_MP_HUD_ELEMENT_SWORD 1
+ #define LOCAL_MP_HUD_ELEMENT_ITEMS 2
+ #define LOCAL_MP_HUD_ELEMENT_MAGIC 3
+-#define LOCAL_MP_HUD_ELEMENT_COUNT 4
++#define LOCAL_MP_HUD_ELEMENT_MINIMAP 4
++#define LOCAL_MP_HUD_ELEMENT_RUPEES 5
++#define LOCAL_MP_HUD_ELEMENT_COUNT 6
+ 
+ #define LOCAL_MP_HUD_AXIS_X 0
+ #define LOCAL_MP_HUD_AXIS_Y 1
+diff --git a/soh/soh/SohGui/SohMenuSettings.cpp b/soh/soh/SohGui/SohMenuSettings.cpp
+index 4144c37fa..845c6f907 100644
+--- a/soh/soh/SohGui/SohMenuSettings.cpp
++++ b/soh/soh/SohGui/SohMenuSettings.cpp
+@@ -149,7 +149,12 @@ static void ApplyLocalMultiplayerDefaultsIfNeeded() {
+         CVarSetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.SplitScreenFovBoost"), 15);
+     }
+ 
+-    CVarSetInteger(defaultsVersionCvar, 4);
++    if (defaultsVersion < 5) {
++        CVarSetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.HUD.Minimap"), 1);
++        CVarSetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.HUD.Rupees"), 1);
++    }
++
++    CVarSetInteger(defaultsVersionCvar, 5);
+ 
+     Ship::Context::GetInstance()->GetWindow()->GetGui()->SaveConsoleVariablesNextFrame();
+ }
+@@ -671,6 +676,7 @@ void SohMenu::AddMenuLocalMultiplayer() {
+                               "Useful for dungeon room transitions and connected area boundaries.\n\n"
+                               "This setting wasn't tested thoroughly, it probably has a lot of issues, use at your "
+                               "own risk."));
++    AddWidget(path, "Item System", WIDGET_SEPARATOR_TEXT);
+     AddWidget(path, "Custom Item System", WIDGET_CVAR_CHECKBOX)
+         .CVar(CVAR_ENHANCEMENT("LocalMultiplayer.OriginalItemSystem"))
+         .PreFunc([](WidgetInfo& info) {
+@@ -791,6 +797,8 @@ void SohMenu::AddMenuLocalMultiplayer() {
+             "When enabled:\n"
+             " - Right stick highlights radial menu items\n"
+             " - Left stick remains dedicated to moving."));
++
++    AddWidget(path, "Item System", WIDGET_SEPARATOR_TEXT);
+     AddWidget(path, "Enable Player Pickup and Throw", WIDGET_CVAR_CHECKBOX)
+         .CVar(CVAR_ENHANCEMENT("LocalMultiplayer.PlayerCarry"))
+         .PreFunc([](WidgetInfo& info) {
+@@ -1035,9 +1043,39 @@ void SohMenu::AddMenuLocalMultiplayer() {
+                      .Max(50)
+                      .DefaultValue(15)
+                      .ShowButtons(true)
+-                     .Tooltip("Widens the field of view per viewport in 3- and 4-player split-screen so players can "
+-                              "see further.\n\nThe boost is applied once for 3-player and twice for 4-player.\n"
+-                              "Default: 15% (3P: +15%, 4P: +30%)."));
++.Tooltip("Widens the field of view per viewport in 3- and 4-player split-screen so players can "
++                               "see further.\n\nThe boost is applied once for 3-player and twice for 4-player.\n"
++                               "Default: 15% (3P: +15%, 4P: +30%)."));
++
++    // HUD settings moved to General
++    AddWidget(path, "Show Minimap", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("LocalMultiplayer.HUD.Minimap"))
++        .PreFunc([](WidgetInfo& info) {
++            s32 playerCount = CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.Disable"), 0)
++                                  ? 1
++                                  : CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.PlayerCount"), 2);
++
++            info.options->disabled = playerCount <= 1;
++            info.options->disabledTooltip = "Requires local multiplayer with 2 or more players.";
++        })
++        .Options(CheckboxOptions()
++                     .DefaultValue(true)
++                     .Tooltip("Shows the minimap HUD."));
++
++    AddWidget(path, "Show Rupee Counter", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("LocalMultiplayer.HUD.Rupees"))
++        .PreFunc([](WidgetInfo& info) {
++            s32 playerCount = CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.Disable"), 0)
++                                  ? 1
++                                  : CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.PlayerCount"), 2);
++
++            info.options->disabled = playerCount <= 1;
++            info.options->disabledTooltip = "Requires local multiplayer with 2 or more players.";
++        })
++        .Options(CheckboxOptions()
++                     .DefaultValue(true)
++                     .Tooltip("Shows the rupee counter."));
++
+     path = { "Local Multiplayer", "WIP/debug stuff", SECTION_COLUMN_1 };
+ 
+     AddWidget(path, "Scale Room Enemy Spawns by Player Count", WIDGET_CVAR_CHECKBOX)
+diff --git a/soh/src/code/z_actor.c b/soh/src/code/z_actor.c
+index ce9c788a8..d60f3d052 100644
+--- a/soh/src/code/z_actor.c
++++ b/soh/src/code/z_actor.c
+@@ -4165,6 +4165,24 @@ Actor* Actor_Delete(ActorContext* actorCtx, Actor* actor, PlayState* play) {
+     }
+ 
+     Audio_StopSfxByPos(&actor->projectedPos);
++
++    // If this actor is being carried by a player, clear the player's heldActor
++    if (actor->parent != NULL && actor->parent->id == ACTOR_PLAYER) {
++        Player* carrier = (Player*)actor->parent;
++        if (carrier->heldActor == actor) {
++            carrier->heldActor = NULL;
++            carrier->stateFlags1 &= ~PLAYER_STATE1_CARRYING_ACTOR;
++        }
++    }
++
++    // If this actor is a player carrying another actor, clear the carried actor's parent
++    if (actor->id == ACTOR_PLAYER) {
++        Player* player = (Player*)actor;
++        if (player->heldActor != NULL) {
++            player->heldActor->parent = NULL;
++        }
++    }
++
+     Actor_Destroy(actor, play);
+ 
+     dbEntry = ActorDB_Retrieve(actor->id);
+diff --git a/soh/src/code/z_camera.c b/soh/src/code/z_camera.c
+index f88927587..79dab0a4e 100644
+--- a/soh/src/code/z_camera.c
++++ b/soh/src/code/z_camera.c
+@@ -807,6 +807,9 @@ s16 Camera_GetCamDataSetting(Camera* camera, s32 camDataIdx) {
+  * Returns the scene camera info for the current camera data index
+  */
+ Vec3s* Camera_GetCamBGData(Camera* camera) {
++    if (camera->camDataIdx < 0) {
++        return NULL;
++    }
+     return func_80041C10(&camera->play->colCtx, camera->camDataIdx, BGCHECK_SCENE);
+ }
+ 
+@@ -2332,6 +2335,11 @@ s32 Camera_Normal2(Camera* camera) {
+         case 0x14:
+         case 0x19:
+             bgData = Camera_GetCamBGData(camera);
++            if (bgData == NULL) {
++                camera->animState = 1;
++                camera->yawUpdateRateInv = 50.0f;
++                break;
++            }
+             Camera_Vec3sToVec3f(&anim->unk_00, &BGCAM_POS(bgData));
+             anim->unk_20 = BGCAM_ROT(bgData).x;
+             anim->unk_22 = BGCAM_ROT(bgData).y;
+@@ -4445,14 +4453,18 @@ s32 Camera_KeepOn0(Camera* camera) {
+         Camera_CopyPREGToModeValues(camera);
+     }
+     sceneCamData = Camera_GetCamBGData(camera);
+-    Camera_Vec3sToVec3f(eyeNext, &BGCAM_POS(sceneCamData));
+-    *eye = *eyeNext;
++    if (sceneCamData != NULL) {
++        Camera_Vec3sToVec3f(eyeNext, &BGCAM_POS(sceneCamData));
++        *eye = *eyeNext;
+ 
+-    sceneCamRot = BGCAM_ROT(sceneCamData); // unused
+-    (void)sceneCamRot;                     // suppresses set but unused warning
++        sceneCamRot = BGCAM_ROT(sceneCamData);
++        (void)sceneCamRot;
+ 
+-    fov = BGCAM_FOV(sceneCamData);
+-    if (fov == -1) {
++        fov = BGCAM_FOV(sceneCamData);
++        if (fov == -1) {
++            fov = 6000;
++        }
++    } else {
+         fov = 6000;
+     }
+ 
+@@ -4511,9 +4523,15 @@ s32 Camera_Fixed1(Camera* camera) {
+     if (RELOAD_PARAMS) {
+         CameraModeValue* values = sCameraSettings[camera->setting].cameraModes[camera->mode].values;
+         scenePosData = Camera_GetCamBGData(camera);
+-        Camera_Vec3sToVec3f(&anim->eyePosRotTarget.pos, &BGCAM_POS(scenePosData));
+-        anim->eyePosRotTarget.rot = BGCAM_ROT(scenePosData);
+-        anim->fov = BGCAM_FOV(scenePosData);
++        if (scenePosData != NULL) {
++            Camera_Vec3sToVec3f(&anim->eyePosRotTarget.pos, &BGCAM_POS(scenePosData));
++            anim->eyePosRotTarget.rot = BGCAM_ROT(scenePosData);
++            anim->fov = BGCAM_FOV(scenePosData);
++        } else {
++            anim->eyePosRotTarget.pos = *eye;
++            anim->eyePosRotTarget.rot.x = anim->eyePosRotTarget.rot.y = anim->eyePosRotTarget.rot.z = 0;
++            anim->fov = -1;
++        }
+         fixd1->unk_00 = NEXTPCT * playerHeight;
+         fixd1->lerpStep = NEXTPCT;
+         fixd1->fov = NEXTSETTING;
+@@ -4662,11 +4680,18 @@ s32 Camera_Fixed3(Camera* camera) {
+     if (RELOAD_PARAMS) {
+         CameraModeValue* values = sCameraSettings[camera->setting].cameraModes[camera->mode].values;
+         fixd3->interfaceFlags = NEXTSETTING;
+-        Camera_Vec3sToVec3f(eyeNext, &BGCAM_POS(sceneCamData));
+-        *eye = *eyeNext;
+-        anim->rot = BGCAM_ROT(sceneCamData);
+-        anim->fov = BGCAM_FOV(sceneCamData);
+-        anim->jfifId = BGCAM_JFIFID(sceneCamData);
++        if (sceneCamData != NULL) {
++            Camera_Vec3sToVec3f(eyeNext, &BGCAM_POS(sceneCamData));
++            *eye = *eyeNext;
++            anim->rot = BGCAM_ROT(sceneCamData);
++            anim->fov = BGCAM_FOV(sceneCamData);
++            anim->jfifId = BGCAM_JFIFID(sceneCamData);
++        } else {
++            *eyeNext = *eye;
++            anim->rot.x = anim->rot.y = anim->rot.z = 0;
++            anim->fov = 6000;
++            anim->jfifId = -1;
++        }
+         if (anim->fov == -1) {
+             anim->fov = 6000;
+         }
+@@ -5098,16 +5123,23 @@ s32 Camera_Data4(Camera* camera) {
+         data4->fov = NEXTSETTING;
+         data4->interfaceFlags = NEXTSETTING;
+         sceneCamData = Camera_GetCamBGData(camera);
+-        Camera_Vec3sToVec3f(&initParams->eyePosRot.pos, &BGCAM_POS(sceneCamData));
+-        initParams->eyePosRot.rot = BGCAM_ROT(sceneCamData);
+-        fov = BGCAM_FOV(sceneCamData);
+-        initParams->fov = fov;
+-        if (fov != -1) {
+-            data4->fov = initParams->fov < 361 ? initParams->fov : PCT(initParams->fov);
+-        }
++        if (sceneCamData != NULL) {
++            Camera_Vec3sToVec3f(&initParams->eyePosRot.pos, &BGCAM_POS(sceneCamData));
++            initParams->eyePosRot.rot = BGCAM_ROT(sceneCamData);
++            fov = BGCAM_FOV(sceneCamData);
++            initParams->fov = fov;
++            if (fov != -1) {
++                data4->fov = initParams->fov < 361 ? initParams->fov : PCT(initParams->fov);
++            }
+ 
+-        initParams->jfifId = BGCAM_JFIFID(sceneCamData);
+-        *eye = initParams->eyePosRot.pos;
++            initParams->jfifId = BGCAM_JFIFID(sceneCamData);
++            *eye = initParams->eyePosRot.pos;
++        } else {
++            initParams->eyePosRot.pos = *eye;
++            initParams->eyePosRot.rot.x = initParams->eyePosRot.rot.y = initParams->eyePosRot.rot.z = 0;
++            initParams->fov = -1;
++            initParams->jfifId = -1;
++        }
+     }
+ 
+     if (R_RELOAD_CAM_PARAMS) {
+@@ -5363,13 +5395,15 @@ s32 Camera_Unique3(Camera* camera) {
+                 break;
+             }
+             temp_v0_2 = Camera_GetCamBGData(camera);
+-            Camera_Vec3sToVec3f(&camera->eyeNext, &BGCAM_POS(temp_v0_2));
+-            camera->eye = camera->eyeNext;
+-            sp4C = BGCAM_ROT(temp_v0_2);
+-            sp60.r = 100.0f;
+-            sp60.yaw = sp4C.y;
+-            sp60.pitch = -sp4C.x;
+-            Camera_Vec3fVecSphGeoAdd(at, &camera->eye, &sp60);
++            if (temp_v0_2 != NULL) {
++                Camera_Vec3sToVec3f(&camera->eyeNext, &BGCAM_POS(temp_v0_2));
++                camera->eye = camera->eyeNext;
++                sp4C = BGCAM_ROT(temp_v0_2);
++                sp60.r = 100.0f;
++                sp60.yaw = sp4C.y;
++                sp60.pitch = -sp4C.x;
++                Camera_Vec3fVecSphGeoAdd(at, &camera->eye, &sp60);
++            }
+             camera->animState++;
+ 
+         case 2:
+@@ -5474,25 +5508,29 @@ s32 Camera_Unique0(Camera* camera) {
+         func_80043B60(camera);
+         camera->unk_14C &= ~4;
+         sceneCamData = Camera_GetCamBGData(camera);
+-        Camera_Vec3sToVec3f(&anim->sceneCamPosPlayerLine.a, &BGCAM_POS(sceneCamData));
++        if (sceneCamData == NULL) {
++            camera->animState++;
++        } else {
++            Camera_Vec3sToVec3f(&anim->sceneCamPosPlayerLine.a, &BGCAM_POS(sceneCamData));
+ 
+-        *eye = camera->eyeNext = anim->sceneCamPosPlayerLine.a;
+-        sceneCamRot = BGCAM_ROT(sceneCamData);
+-        fov = BGCAM_FOV(sceneCamData);
+-        if (fov != -1) {
+-            camera->fov = fov < 361 ? fov : PCT(fov);
+-        }
+-        anim->animTimer = BGCAM_JFIFID(sceneCamData);
+-        if (anim->animTimer == -1) {
+-            anim->animTimer = uniq0->doorParams.timer1 + uniq0->doorParams.timer2;
+-        }
+-        atPlayerOffset.r = OLib_Vec3fDist(&playerPosWithOffset, eye);
+-        atPlayerOffset.yaw = sceneCamRot.y;
+-        atPlayerOffset.pitch = -sceneCamRot.x;
+-        OLib_VecSphGeoToVec3f(&anim->sceneCamPosPlayerLine.b, &atPlayerOffset);
+-        Math3D_LineClosestToPoint(&anim->sceneCamPosPlayerLine, &playerPosRot->pos, &camera->at);
+-        anim->initalPos = playerPosRot->pos;
+-        camera->animState++;
++            *eye = camera->eyeNext = anim->sceneCamPosPlayerLine.a;
++            sceneCamRot = BGCAM_ROT(sceneCamData);
++            fov = BGCAM_FOV(sceneCamData);
++            if (fov != -1) {
++                camera->fov = fov < 361 ? fov : PCT(fov);
++            }
++            anim->animTimer = BGCAM_JFIFID(sceneCamData);
++            if (anim->animTimer == -1) {
++                anim->animTimer = uniq0->doorParams.timer1 + uniq0->doorParams.timer2;
++            }
++            atPlayerOffset.r = OLib_Vec3fDist(&playerPosWithOffset, eye);
++            atPlayerOffset.yaw = sceneCamRot.y;
++            atPlayerOffset.pitch = -sceneCamRot.x;
++            OLib_VecSphGeoToVec3f(&anim->sceneCamPosPlayerLine.b, &atPlayerOffset);
++            Math3D_LineClosestToPoint(&anim->sceneCamPosPlayerLine, &playerPosRot->pos, &camera->at);
++            anim->initalPos = playerPosRot->pos;
++            camera->animState++;
++        }
+     }
+ 
+     if (player->stateFlags1 & PLAYER_STATE1_IN_CUTSCENE) {
+@@ -5637,22 +5675,27 @@ s32 Camera_Unique7(Camera* camera) {
+     }
+ 
+     sceneCamData = Camera_GetCamBGData(camera);
++    if (sceneCamData != NULL) {
++        Camera_Vec3sToVec3f(eyeNext, &BGCAM_POS(sceneCamData));
++        *eye = *eyeNext;
++        sceneCamRot = BGCAM_ROT(sceneCamData);
++        (void)sceneCamRot;
+ 
+-    Camera_Vec3sToVec3f(eyeNext, &BGCAM_POS(sceneCamData));
+-    *eye = *eyeNext;
+-    sceneCamRot = BGCAM_ROT(sceneCamData); // unused
+-    (void)sceneCamRot;                     // suppresses set but unused warning
++        OLib_Vec3fDiffToVecSphGeo(&playerPosEyeOffset, eye, &playerPosRot->pos);
+ 
+-    OLib_Vec3fDiffToVecSphGeo(&playerPosEyeOffset, eye, &playerPosRot->pos);
++        fov = BGCAM_FOV(sceneCamData);
++        if (fov == -1) {
++            fov = uniq7->fov * 100.0f;
++        }
+ 
+-    // fov actually goes unused since it's hard set later on.
+-    fov = BGCAM_FOV(sceneCamData);
+-    if (fov == -1) {
++        if (fov < 361) {
++            fov *= 100;
++        }
++    } else {
+         fov = uniq7->fov * 100.0f;
+-    }
+-
+-    if (fov < 361) {
+-        fov *= 100;
++        if (fov < 361) {
++            fov *= 100;
++        }
+     }
+ 
+     sCameraInterfaceFlags = uniq7->interfaceFlags;
+@@ -5669,8 +5712,10 @@ s32 Camera_Unique7(Camera* camera) {
+ 
+     // 0x7D0 ~ 10.98 degres.
+     unk08->unk_00.x = Camera_LERPFloorS(playerPosEyeOffset.yaw, unk08->unk_00.x, 0.4f, 0x7D0);
+-    playerPosEyeOffset.pitch =
+-        -BGCAM_ROT(sceneCamData).x * Math_CosS(playerPosEyeOffset.yaw - BGCAM_ROT(sceneCamData).y);
++    if (sceneCamData != NULL) {
++        playerPosEyeOffset.pitch =
++            -BGCAM_ROT(sceneCamData).x * Math_CosS(playerPosEyeOffset.yaw - BGCAM_ROT(sceneCamData).y);
++    }
+     Camera_Vec3fVecSphGeoAdd(at, eye, &playerPosEyeOffset);
+     camera->unk_14C |= 0x400;
+     return true;
+@@ -7240,15 +7285,21 @@ s32 Camera_Special6(Camera* camera) {
+     OLib_Vec3fDiffToVecSphGeo(&eyeAtOffset, eye, at);
+ 
+     sceneCamData = Camera_GetCamBGData(camera);
+-    Camera_Vec3sToVec3f(&sceneCamPos, &BGCAM_POS(sceneCamData));
+-    sceneCamRot = BGCAM_ROT(sceneCamData);
+-    fov = BGCAM_FOV(sceneCamData);
+-    if (fov == -1) {
+-        fov = 6000;
+-    }
++    if (sceneCamData != NULL) {
++        Camera_Vec3sToVec3f(&sceneCamPos, &BGCAM_POS(sceneCamData));
++        sceneCamRot = BGCAM_ROT(sceneCamData);
++        fov = BGCAM_FOV(sceneCamData);
++        if (fov == -1) {
++            fov = 6000;
++        }
+ 
+-    if (fov < 361) {
+-        fov *= 100;
++        if (fov < 361) {
++            fov *= 100;
++        }
++    } else {
++        sceneCamPos = *eyeNext;
++        sceneCamRot.x = sceneCamRot.y = sceneCamRot.z = 0;
++        fov = 6000;
+     }
+ 
+     sCameraInterfaceFlags = spec6->interfaceFlags;
+@@ -7377,8 +7428,12 @@ s32 Camera_Special9(Camera* camera) {
+                 camera->animState++;
+                 if (params->interfaceFlags & 1) {
+                     camPosData = Camera_GetCamBGData(camera);
+-                    Camera_Vec3sToVec3f(eyeNext, &BGCAM_POS(camPosData));
+-                    spAC = *eye = *eyeNext;
++                    if (camPosData != NULL) {
++                        Camera_Vec3sToVec3f(eyeNext, &BGCAM_POS(camPosData));
++                        spAC = *eye = *eyeNext;
++                    } else {
++                        *eyeNext = *eye;
++                    }
+                 } else {
+                     s16 yaw;
+ 
+diff --git a/soh/src/code/z_parameter.c b/soh/src/code/z_parameter.c
+index 60ae89101..e55c78201 100644
+--- a/soh/src/code/z_parameter.c
++++ b/soh/src/code/z_parameter.c
+@@ -49,6 +49,8 @@ extern MessageTableEntry* sJpnMessageEntryTablePtr;
+ #define LOCAL_MP_INDEPENDENT_SLOT_USAGE_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.IndependentSlotUsage")
+ #define LOCAL_MP_SECOND_ITEM_SLOT_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.SecondItemSlot")
+ #define LOCAL_MP_SECOND_ITEM_SLOT_SIDE_BY_SIDE_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.SecondItemSlotSideBySide")
++#define LOCAL_MP_HUD_MINIMAP_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.HUD.Minimap")
++#define LOCAL_MP_HUD_RUPEES_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.HUD.Rupees")
+ 
+ typedef struct {
+     s16 x;
+@@ -64,24 +66,32 @@ static const LocalMpHudOffset sLocalMpHudHardcodedOffsets[4][LOCAL_MP_HUD_ELEMEN
+         /* Sword  */ { { -3, -9 }, { -3, -3 } },
+         /* Items  */ { { -3, -9 }, { -3, -3 } },
+         /* Magic  */ { { 0, -18 }, { 0, -18 } },
++        /* Minimap */ { { 0, -18 }, { 0, -18 } },
++        /* Rupees  */ { { 0, -18 }, { 0, -18 } },
+     },
+     {
+         /* Hearts */ { { 0, -10 }, { 0, -15 } },
+         /* Sword  */ { { 0, -10 }, { 0, -19 } },
+         /* Items  */ { { 0, -10 }, { 0, -19 } },
+         /* Magic  */ { { 0, -11 }, { 0, -11 } },
++        /* Minimap */ { { 0, -11 }, { 0, -11 } },
++        /* Rupees  */ { { 0, -11 }, { 0, -11 } },
+     },
+     {
+         /* Hearts */ { { -6, -12 }, { -6, -15 } },
+         /* Sword  */ { { -6, -12 }, { -6, -19 } },
+         /* Items  */ { { -6, -12 }, { -6, -19 } },
+         /* Magic  */ { { -6, -11 }, { -6, -11 } },
++        /* Minimap */ { { -6, -11 }, { -6, -11 } },
++        /* Rupees  */ { { -6, -11 }, { -6, -11 } },
+     },
+     {
+         /* Hearts */ { { -3, -13 }, { -3, -13 } },
+         /* Sword  */ { { -3, -12 }, { -3, -17 } },
+         /* Items  */ { { -3, -12 }, { -3, -17 } },
+         /* Magic  */ { { -3, -9 }, { -3, -9 } },
++        /* Minimap */ { { -3, -9 }, { -3, -9 } },
++        /* Rupees  */ { { -3, -9 }, { -3, -9 } },
+     },
+ };
+ 
+@@ -98,7 +108,7 @@ int16_t LocalMP_GetHudOffset(uint8_t controllerPort, uint8_t element, uint8_t ax
+ 
+ #if LOCAL_MP_HUD_LAYOUT_EDITOR
+     {
+-        static const char* elementNames[LOCAL_MP_HUD_ELEMENT_COUNT] = { "Hearts", "Sword", "Items", "Magic" };
++        static const char* elementNames[LOCAL_MP_HUD_ELEMENT_COUNT] = { "Hearts", "Sword", "Items", "Magic", "Minimap", "Rupees" };
+         char cvar[96];
+ 
+         snprintf(cvar, sizeof(cvar), "gEnhancements.LocalMultiplayer.HUD.Editor.Player%d.%s%s", (s32)controllerPort,
+@@ -7625,6 +7635,9 @@ void Interface_Draw(PlayState* play) {
+     bool fullUi = !CVarGetInteger(CVAR_ENHANCEMENT("MinimalUI"), 0) || !R_MINIMAP_DISABLED || play->pauseCtx.state != 0;
+     s16 localMultiplayerPlayerCount = Interface_GetLocalMultiplayerPlayerCount();
+     bool localMultiplayerEnabled = localMultiplayerPlayerCount > 1;
++    bool localMultiplayerShowMinimap = localMultiplayerEnabled && CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.HUD.Minimap"), 1);
++    // Show rupees if enabled in settings, or if game is paused (so player can see rupees in pause menu)
++    bool localMultiplayerShowRupees = localMultiplayerEnabled && (CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.HUD.Rupees"), 1) || play->pauseCtx.state != 0);
+     s32 originalQuickItemModeEnabled = Interface_IsOriginalMultiplayerItemModeEnabled();
+     // #region SOH [NTSC]
+     s32 languageOffset = gSaveContext.language;
+@@ -7752,9 +7765,11 @@ void Interface_Draw(PlayState* play) {
+                     PosY_RC = PosY_RC_ori;
+                     PosX_RC = PosX_RC_ori;
+                 }
+-                gDPSetPrimColor(OVERLAY_DISP++, 0, 0, rColor.r, rColor.g, rColor.b, interfaceCtx->magicAlpha);
+-                OVERLAY_DISP = Gfx_TextureIA8(OVERLAY_DISP, gRupeeCounterIconTex, 16, 16, PosX_RC, PosY_RC, 16, 16,
+-                                              1 << 10, 1 << 10);
++                if (localMultiplayerShowRupees) {
++                    gDPSetPrimColor(OVERLAY_DISP++, 0, 0, rColor.r, rColor.g, rColor.b, interfaceCtx->magicAlpha);
++                    OVERLAY_DISP = Gfx_TextureIA8(OVERLAY_DISP, gRupeeCounterIconTex, 16, 16, PosX_RC, PosY_RC, 16, 16,
++                                                  1 << 10, 1 << 10);
++                }
+             }
+ 
+             if (GameInteractor_Should(VB_RENDER_KEY_COUNTER, true)) {
+@@ -7854,7 +7869,7 @@ void Interface_Draw(PlayState* play) {
+                 }
+             }
+ 
+-            if (GameInteractor_Should(VB_RENDER_RUPEE_COUNTER, true)) {
++            if (GameInteractor_Should(VB_RENDER_RUPEE_COUNTER, true) && localMultiplayerShowRupees) {
+                 // Rupee Counter
+                 gDPPipeSync(OVERLAY_DISP++);
+ 
+@@ -7908,7 +7923,9 @@ void Interface_Draw(PlayState* play) {
+             Interface_DrawMagicBar(play);
+         }
+ 
+-        Minimap_Draw(play);
++        if (localMultiplayerShowMinimap) {
++            Minimap_Draw(play);
++        }
+ 
+         if ((R_PAUSE_MENU_MODE != 2) && (R_PAUSE_MENU_MODE != 3)) {
+             s32 useSplitTargetViewport = false;
+diff --git a/soh/src/code/z_play.c b/soh/src/code/z_play.c
+index f7440f174..5b5d5a9ef 100644
+--- a/soh/src/code/z_play.c
++++ b/soh/src/code/z_play.c
+@@ -49,8 +49,12 @@ void Actor_Draw(PlayState* play, Actor* actor);
+ #define LOCAL_MP_TELEPORT_REQUEST_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.TeleportAllToSelectedRequest")
+ #define LOCAL_MP_SECONDARY_AREA_LOAD_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.SecondaryPlayersLoadAreas")
+ #define LOCAL_MP_SPLITSCREEN_FOV_BOOST_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.SplitScreenFovBoost")
++#define LOCAL_MP_HUD_MINIMAP_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.HUD.Minimap")
++#define LOCAL_MP_HUD_RUPEES_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.HUD.Rupees")
+ 
+ static u8 sLocalMPPrevTransitionTrigger = TRANS_TRIGGER_OFF;
++static bool sLocalMPPlayer1InWarp = false;
++static bool sLocalMPPendingWarpTeleport = false;
+ 
+ typedef struct LocalMPCameraState {
+     Vec3f midpoint;
+@@ -152,6 +156,14 @@ static void LocalMP_TeleportPlayersToPlayer1(PlayState* play, Player* player1) {
+ static void LocalMP_TeleportOthersToPlayer1OnAreaLoad(PlayState* play) {
+     // Check if transition just started (went from OFF to START)
+     if (play->transitionTrigger != TRANS_TRIGGER_START || sLocalMPPrevTransitionTrigger != TRANS_TRIGGER_OFF) {
++        // Check if transition just ended (went from START/END to OFF) - teleport pending warp players
++        if (play->transitionTrigger == TRANS_TRIGGER_OFF && sLocalMPPrevTransitionTrigger != TRANS_TRIGGER_OFF) {
++            if (sLocalMPPendingWarpTeleport) {
++                sLocalMPPendingWarpTeleport = false;
++                sLocalMPPlayer1InWarp = false;
++                LocalMP_TeleportPlayersToPlayer1(play, LocalMP_FindPlayerByPort(play, 1));
++            }
++        }
+         sLocalMPPrevTransitionTrigger = play->transitionTrigger;
+         return;
+     }
+@@ -167,13 +179,29 @@ static void LocalMP_TeleportOthersToPlayer1OnAreaLoad(PlayState* play) {
+         return;
+     }
+ 
++    Player* player1 = LocalMP_FindPlayerByPort(play, 1);
++    if ((player1 == NULL) || (player1->actor.update == NULL)) {
++        return;
++    }
++
++    // Check if player 1 is in a warp/tunnel transition (csAction != 0, LOADING, or IN_CUTSCENE)
++    bool player1InWarp = (player1->csAction != 0) ||
++                         (player1->stateFlags1 & (PLAYER_STATE1_LOADING | PLAYER_STATE1_IN_CUTSCENE));
++
++    if (player1InWarp) {
++        // Player 1 is in a warp/tunnel - defer teleport until transition completes
++        sLocalMPPlayer1InWarp = true;
++        sLocalMPPendingWarpTeleport = true;
++        return;
++    }
++
+     // Don't teleport during cutscenes, pause, or room transitions already in progress
+     if (Play_InCsMode(play) || (play->pauseCtx.state != 0) || (play->pauseCtx.debugState != 0) ||
+         (play->roomCtx.status != 0)) {
+         return;
+     }
+ 
+-    LocalMP_TeleportPlayersToPlayer1(play, LocalMP_FindPlayerByPort(play, 1));
++    LocalMP_TeleportPlayersToPlayer1(play, player1);
+ }
+ 
+ static void LocalMP_FollowPlayer1AreaLoad(PlayState* play) {
+@@ -204,6 +232,17 @@ static void LocalMP_FollowPlayer1AreaLoad(PlayState* play) {
+         return;
+     }
+ 
++    // Check if player 1 is in a warp/tunnel transition
++    bool player1InWarp = (player1->csAction != 0) ||
++                         (player1->stateFlags1 & (PLAYER_STATE1_LOADING | PLAYER_STATE1_IN_CUTSCENE));
++
++    if (player1InWarp) {
++        // Player 1 is in a warp/tunnel - defer teleport until transition completes
++        sLocalMPPlayer1InWarp = true;
++        sLocalMPPendingWarpTeleport = true;
++        return;
++    }
++
+     if ((play->transitionTrigger != TRANS_TRIGGER_OFF) || (play->roomCtx.status != 0) || Play_InCsMode(play) ||
+         (play->pauseCtx.state != 0) || (play->pauseCtx.debugState != 0)) {
+         return;
+@@ -1328,7 +1367,6 @@ static bool LocalMP_DrawSplitScreen(PlayState* play) {
+     }
+ 
+     Actor_SetSfxUpdatesSuppressed(true);
+-    LocalMP_ResetActorCullingForSplitScreen(play);
+ 
+     for (i = 0; i < playerCount; i++) {
+         Viewport viewport;
+@@ -1351,6 +1389,17 @@ static bool LocalMP_DrawSplitScreen(PlayState* play) {
+ 
+         LocalMP_SetViewForCamera(play, camera, &viewport, playerCount);
+ 
++        // Update the viewing matrix for this viewport's camera so billboards face correctly
++        {
++            MtxF viewingF;
++            guLookAtF(viewingF.mf, play->view.eye.x, play->view.eye.y, play->view.eye.z,
++                      play->view.lookAt.x, play->view.lookAt.y, play->view.lookAt.z,
++                      play->view.up.x, play->view.up.y, play->view.up.z);
++            Matrix_MtxFToMtx(&viewingF, &play->view.viewing);
++            // Also update the Mtx* version used by the display list
++            *play->view.viewingPtr = play->view.viewing;
++        }
++
+         if ((R_PAUSE_MENU_MODE <= 1) && CVarGetInteger(CVAR_ENHANCEMENT("MirroredWorld"), 0)) {
+             gSPSetExtraGeometryMode(POLY_OPA_DISP++, G_EX_INVERT_CULLING);
+             gSPSetExtraGeometryMode(POLY_XLU_DISP++, G_EX_INVERT_CULLING);
+@@ -1361,12 +1410,17 @@ static bool LocalMP_DrawSplitScreen(PlayState* play) {
+         }
+ 
+         Matrix_MtxToMtxF(&play->view.viewing, &play->billboardMtxF);
++        // Compute view-projection matrix for frustum culling (projection * view)
+         Matrix_MtxToMtxF(&play->view.projection, &play->viewProjectionMtxF);
+         Matrix_Mult(&play->viewProjectionMtxF, MTXMODE_NEW);
+-        Matrix_Mult(&play->billboardMtxF, MTXMODE_APPLY);
++        Matrix_Mult(&play->view.viewing, MTXMODE_APPLY);
+         Matrix_Get(&play->viewProjectionMtxF);
+-        play->billboardMtxF.mf[0][3] = play->billboardMtxF.mf[1][3] = play->billboardMtxF.mf[2][3] =
+-            play->billboardMtxF.mf[3][0] = play->billboardMtxF.mf[3][1] = play->billboardMtxF.mf[3][2] = 0.0f;
++
++        // Create billboard matrix from view matrix rotation only (no projection)
++        // Zero out translation
++        play->billboardMtxF.mf[3][0] = play->billboardMtxF.mf[3][1] = play->billboardMtxF.mf[3][2] = 0.0f;
++        play->billboardMtxF.mf[0][3] = play->billboardMtxF.mf[1][3] = play->billboardMtxF.mf[2][3] = 0.0f;
++        // Transpose the 3x3 rotation to get inverse (billboard faces camera)
+         Matrix_Transpose(&play->billboardMtxF);
+         play->billboardMtx =
+             Matrix_MtxFToMtx(MATRIX_CHECKFLOATS(&play->billboardMtxF), Graph_Alloc(play->state.gfxCtx, sizeof(Mtx)));
+@@ -3063,14 +3117,17 @@ void Play_Draw(PlayState* play) {
+ 
+         // The billboard matrix temporarily stores the viewing matrix
+         Matrix_MtxToMtxF(&play->view.viewing, &play->billboardMtxF);
++        // Compute view-projection matrix for frustum culling (projection * view)
+         Matrix_MtxToMtxF(&play->view.projection, &play->viewProjectionMtxF);
+         Matrix_Mult(&play->viewProjectionMtxF, MTXMODE_NEW);
+-        // The billboard is still a viewing matrix at this stage
+-        Matrix_Mult(&play->billboardMtxF, MTXMODE_APPLY);
++        Matrix_Mult(&play->view.viewing, MTXMODE_APPLY);
+         Matrix_Get(&play->viewProjectionMtxF);
+-        play->billboardMtxF.mf[0][3] = play->billboardMtxF.mf[1][3] = play->billboardMtxF.mf[2][3] =
+-            play->billboardMtxF.mf[3][0] = play->billboardMtxF.mf[3][1] = play->billboardMtxF.mf[3][2] = 0.0f;
+-        // This transpose is where the viewing matrix is properly converted into a billboard matrix
++
++        // Create billboard matrix from view matrix rotation only (no projection)
++        // Zero out translation
++        play->billboardMtxF.mf[3][0] = play->billboardMtxF.mf[3][1] = play->billboardMtxF.mf[3][2] = 0.0f;
++        play->billboardMtxF.mf[0][3] = play->billboardMtxF.mf[1][3] = play->billboardMtxF.mf[2][3] = 0.0f;
++        // Transpose the 3x3 rotation to get inverse (billboard faces camera)
+         Matrix_Transpose(&play->billboardMtxF);
+         play->billboardMtx =
+             Matrix_MtxFToMtx(MATRIX_CHECKFLOATS(&play->billboardMtxF), Graph_Alloc(gfxCtx, sizeof(Mtx)));
+@@ -3548,6 +3605,9 @@ void Play_InitScene(PlayState* play, s32 spawn) {
+     func_80096FD4(play, &play->roomCtx.curRoom);
+     YREG(15) = 0;
+     gSaveContext.worldMapArea = 0;
++    // Reset warp teleport tracking on scene init
++    sLocalMPPlayer1InWarp = false;
++    sLocalMPPendingWarpTeleport = false;
+     Scene_ExecuteCommands(play, play->sceneSegment);
+     Play_InitEnvironment(play, play->skyboxId);
+ }
+diff --git a/soh/src/overlays/actors/ovl_En_Elf/z_en_elf.c b/soh/src/overlays/actors/ovl_En_Elf/z_en_elf.c
+index 16b561f26..735759bf6 100644
+--- a/soh/src/overlays/actors/ovl_En_Elf/z_en_elf.c
++++ b/soh/src/overlays/actors/ovl_En_Elf/z_en_elf.c
+@@ -1580,6 +1580,7 @@ s32 EnElf_OverrideLimbDraw(PlayState* play, s32 limbIndex, Gfx** dList, Vec3f* p
+         scale *= (this->actor.scale.x * 124.99999f);
+         Matrix_MultVec3f(&zeroVec, &mtxMult);
+         Matrix_Translate(mtxMult.x, mtxMult.y, mtxMult.z, MTXMODE_NEW);
++        Matrix_ReplaceRotation(&play->billboardMtxF);
+         Matrix_Scale(scale, scale, scale, MTXMODE_APPLY);
+     }
+ 
+diff --git a/soh/src/overlays/actors/ovl_En_Torch2/z_en_torch2.c b/soh/src/overlays/actors/ovl_En_Torch2/z_en_torch2.c
+index ceca597df..21fbb536f 100644
+--- a/soh/src/overlays/actors/ovl_En_Torch2/z_en_torch2.c
++++ b/soh/src/overlays/actors/ovl_En_Torch2/z_en_torch2.c
+@@ -190,10 +190,14 @@ Actor* EnTorch2_GetAttackItem(PlayState* play, Player* this) {
+     }
+ }
+ 
+-s32 EnTorch2_SwingSword(PlayState* play, Input* input, Player* this) {
++s32 EnTorch2_SwingSword(PlayState* play, Input* input, Player* this, Player* targetPlayer) {
+     f32 noAttackChance = 0.0f;
+     s32 attackDelay = 7;
+-    Player* player = GET_PLAYER(play);
++    Player* player = targetPlayer;
++
++    if (player == NULL) {
++        player = GET_PLAYER(play);
++    }
+ 
+     if ((this->linearVelocity < 0.0f) || (player->linearVelocity < 0.0f)) {
+         return 0;
+@@ -238,8 +242,8 @@ void EnTorch2_Backflip(Player* this, Input* input, Actor* thisx) {
+ 
+ void EnTorch2_Update(Actor* thisx, PlayState* play2) {
+     PlayState* play = play2;
+-    Player* player2 = GET_PLAYER(play2);
+-    Player* player = player2;
++    // In splitscreen, Dark Link should track and react to the closest player, not just player 1
++    Player* player = Actor_GetClosestPlayer(play, &thisx);
+     Player* this = (Player*)thisx;
+     Input* input = &sInput;
+     Camera* camera;
+@@ -254,6 +258,10 @@ void EnTorch2_Update(Actor* thisx, PlayState* play2) {
+     f32 sp50;
+     s16 sp4E;
+ 
++    if (player == NULL) {
++        return;
++    }
++
+     sp5A = player->actor.shape.rot.y - this->actor.shape.rot.y;
+     input->cur.button = 0;
+     camera = Play_GetCamera(play, 0);
+@@ -381,7 +389,7 @@ void EnTorch2_Update(Actor* thisx, PlayState* play2) {
+                         this->actor.flags |= ACTOR_FLAG_ATTENTION_ENABLED;
+                     } else if (sSwordJumpState == 1) {
+                         if (sSwordJumpTimer < 16) {
+-                            EnTorch2_SwingSword(play, input, this);
++                            EnTorch2_SwingSword(play, input, this, player);
+                             sSwordJumpState++;
+                         } else if (sSwordJumpTimer == 19) {
+                             func_800F4190(&this->actor.projectedPos, NA_SE_VO_LI_AUTO_JUMP);
+@@ -458,12 +466,12 @@ void EnTorch2_Update(Actor* thisx, PlayState* play2) {
+                         if ((90.0f >= this->actor.xzDistToPlayer) && (this->actor.xzDistToPlayer > 70.0f) &&
+                             (ABS(sp5A) >= 0x7800) &&
+                             (this->actor.isTargeted || !(player->stateFlags1 & PLAYER_STATE1_SHIELDING))) {
+-                            EnTorch2_SwingSword(play, input, this);
++                            EnTorch2_SwingSword(play, input, this, player);
+                         } else if (((this->actor.xzDistToPlayer <= 70.0f) ||
+                                     ((this->actor.xzDistToPlayer <= 80.0f + sp50) &&
+                                      (player->meleeWeaponState != 0))) &&
+                                    (this->meleeWeaponState == 0)) {
+-                            if (!EnTorch2_SwingSword(play, input, this) && (this->meleeWeaponState == 0) &&
++                            if (!EnTorch2_SwingSword(play, input, this, player) && (this->meleeWeaponState == 0) &&
+                                 (sCounterState == 0)) {
+                                 EnTorch2_Backflip(this, input, &this->actor);
+                             }
+@@ -486,7 +494,7 @@ void EnTorch2_Update(Actor* thisx, PlayState* play2) {
+                                 EnTorch2_Backflip(this, input, &this->actor);
+                             }
+                         } else if (((ABS(sp5A) < 0x7800) && (ABS(sp5A) >= 0x3000)) ||
+-                                   !EnTorch2_SwingSword(play, input, this)) {
++                                   !EnTorch2_SwingSword(play, input, this, player)) {
+                             sStickAngle = this->actor.yawTowardsPlayer;
+                             sStickTilt = 127.0f;
+                             if (!this->actor.isTargeted) {

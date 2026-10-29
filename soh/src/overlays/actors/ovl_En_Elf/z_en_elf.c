@@ -115,7 +115,7 @@ static Player* EnElf_GetPlayer(EnElf* this, PlayState* play) {
         actor = actor->next;
     }
 
-    return GET_PLAYER(play);
+    return Player_GetOwnerForActor(play, &this->actor);
 }
 
 static Player* EnElf_FindUnassignedNaviPlayer(PlayState* play) {
@@ -408,7 +408,7 @@ void EnElf_Init(Actor* thisx, PlayState* play) {
 
         player->naviActor = thisx;
     } else {
-        player = GET_PLAYER(play);
+        player = EnElf_GetPlayer(this, play);
     }
 
     Actor_ProcessInitChain(thisx, sInitChain);
@@ -798,7 +798,7 @@ void func_80A03604(EnElf* this, PlayState* play) {
 }
 
 void func_80A03610(EnElf* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = EnElf_GetPlayer(this, play);
 
     SkelAnime_Update(&this->skelAnime);
     Math_SmoothStepToF(&this->unk_2B8, 30.0f, 0.1f, 4.0f, 1.0f);
@@ -841,7 +841,7 @@ void func_80A03610(EnElf* this, PlayState* play) {
 }
 
 void func_80A03814(EnElf* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = EnElf_GetPlayer(this, play);
 
     SkelAnime_Update(&this->skelAnime);
 
@@ -876,7 +876,7 @@ void func_80A03814(EnElf* this, PlayState* play) {
 }
 
 void func_80A03990(EnElf* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = EnElf_GetPlayer(this, play);
 
     SkelAnime_Update(&this->skelAnime);
 

@@ -4165,6 +4165,24 @@ Actor* Actor_Delete(ActorContext* actorCtx, Actor* actor, PlayState* play) {
     }
 
     Audio_StopSfxByPos(&actor->projectedPos);
+
+    // If this actor is being carried by a player, clear the player's heldActor
+    if (actor->parent != NULL && actor->parent->id == ACTOR_PLAYER) {
+        Player* carrier = (Player*)actor->parent;
+        if (carrier->heldActor == actor) {
+            carrier->heldActor = NULL;
+            carrier->stateFlags1 &= ~PLAYER_STATE1_CARRYING_ACTOR;
+        }
+    }
+
+    // If this actor is a player carrying another actor, clear the carried actor's parent
+    if (actor->id == ACTOR_PLAYER) {
+        Player* playerActor = (Player*)actor;
+        if (playerActor->heldActor != NULL) {
+            playerActor->heldActor->parent = NULL;
+        }
+    }
+
     Actor_Destroy(actor, play);
 
     dbEntry = ActorDB_Retrieve(actor->id);

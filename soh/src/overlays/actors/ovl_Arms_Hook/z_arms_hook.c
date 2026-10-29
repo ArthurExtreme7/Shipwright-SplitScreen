@@ -83,14 +83,14 @@ void ArmsHook_Destroy(Actor* thisx, PlayState* play) {
 
 void ArmsHook_Wait(ArmsHook* this, PlayState* play) {
     if (this->actor.parent == NULL) {
-        Player* player = GET_PLAYER(play);
+        Player* player = Player_GetOwnerForActor(play, &this->actor);
         // get correct timer length for hookshot or longshot
         s32 length = ((player->heldItemAction == PLAYER_IA_HOOKSHOT) ? 13 : 26) *
                      CVarGetFloat(CVAR_CHEAT("HookshotReachMultiplier"), 1.0f);
 
         ArmsHook_SetupAction(this, ArmsHook_Shoot);
         Actor_SetProjectileSpeed(&this->actor, 20.0f);
-        this->actor.parent = &GET_PLAYER(play)->actor;
+        this->actor.parent = &player->actor;
         this->timer = length;
     }
 }
@@ -140,7 +140,7 @@ void ArmsHook_AttachHookToActor(ArmsHook* this, Actor* actor) {
 }
 
 void ArmsHook_Shoot(ArmsHook* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = Player_GetOwnerForActor(play, &this->actor);
     Actor* touchedActor;
     Actor* grabbed;
     Vec3f bodyDistDiffVec;
@@ -303,7 +303,7 @@ void ArmsHook_Update(Actor* thisx, PlayState* play) {
 void ArmsHook_Draw(Actor* thisx, PlayState* play) {
     s32 pad;
     ArmsHook* this = (ArmsHook*)thisx;
-    Player* player = GET_PLAYER(play);
+    Player* player = Player_GetOwnerForActor(play, &this->actor);
     Vec3f sp78;
     Vec3f sp6C;
     Vec3f sp60;

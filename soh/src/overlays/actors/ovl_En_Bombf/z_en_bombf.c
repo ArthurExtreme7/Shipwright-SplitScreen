@@ -146,7 +146,7 @@ void EnBombf_GrowBomb(EnBombf* this, PlayState* play) {
     EnBombf* bombFlower;
     s32 pad;
     s32 pad1;
-    Player* player = GET_PLAYER(play);
+    Player* player = Player_GetOwnerForActor(play, &this->actor);
     s32 pad2;
 
     if (this->flowerBombScale >= 1.0f) {
@@ -298,7 +298,7 @@ void EnBombf_Explode(EnBombf* this, PlayState* play) {
     }
 
     if (this->timer == 0) {
-        player = GET_PLAYER(play);
+        player = Player_GetOwnerForActor(play, &this->actor);
 
         if ((player->stateFlags1 & PLAYER_STATE1_CARRYING_ACTOR) && (player->heldActor == &this->actor)) {
             player->actor.child = NULL;

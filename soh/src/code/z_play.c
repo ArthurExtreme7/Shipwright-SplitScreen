@@ -51,6 +51,8 @@ void Actor_Draw(PlayState* play, Actor* actor);
 #define LOCAL_MP_SPLITSCREEN_FOV_BOOST_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.SplitScreenFovBoost")
 
 static u8 sLocalMPPrevTransitionTrigger = TRANS_TRIGGER_OFF;
+static bool sLocalMPPlayer1InWarp = false;
+static bool sLocalMPPendingWarpTeleport = false;
 
 typedef struct LocalMPCameraState {
     Vec3f midpoint;
@@ -152,6 +154,14 @@ static void LocalMP_TeleportPlayersToPlayer1(PlayState* play, Player* player1) {
 static void LocalMP_TeleportOthersToPlayer1OnAreaLoad(PlayState* play) {
     // Check if transition just started (went from OFF to START)
     if (play->transitionTrigger != TRANS_TRIGGER_START || sLocalMPPrevTransitionTrigger != TRANS_TRIGGER_OFF) {
+        // Check if transition just ended (went from START/END to OFF) - teleport pending warp players
+        if (play->transitionTrigger == TRANS_TRIGGER_OFF && sLocalMPPrevTransitionTrigger != TRANS_TRIGGER_OFF) {
+            if (sLocalMPPendingWarpTeleport) {
+                sLocalMPPendingWarpTeleport = false;
+                sLocalMPPlayer1InWarp = false;
+                LocalMP_TeleportPlayersToPlayer1(play, LocalMP_FindPlayerByPort(play, 1));
+            }
+        }
         sLocalMPPrevTransitionTrigger = play->transitionTrigger;
         return;
     }
@@ -167,13 +177,29 @@ static void LocalMP_TeleportOthersToPlayer1OnAreaLoad(PlayState* play) {
         return;
     }
 
+    Player* player1 = LocalMP_FindPlayerByPort(play, 1);
+    if ((player1 == NULL) || (player1->actor.update == NULL)) {
+        return;
+    }
+
+    // Check if player 1 is in a warp/tunnel transition (csAction != 0, LOADING, or IN_CUTSCENE)
+    bool player1InWarp = (player1->csAction != 0) ||
+                         (player1->stateFlags1 & (PLAYER_STATE1_LOADING | PLAYER_STATE1_IN_CUTSCENE));
+
+    if (player1InWarp) {
+        // Player 1 is in a warp/tunnel - defer teleport until transition completes
+        sLocalMPPlayer1InWarp = true;
+        sLocalMPPendingWarpTeleport = true;
+        return;
+    }
+
     // Don't teleport during cutscenes, pause, or room transitions already in progress
     if (Play_InCsMode(play) || (play->pauseCtx.state != 0) || (play->pauseCtx.debugState != 0) ||
         (play->roomCtx.status != 0)) {
         return;
     }
 
-    LocalMP_TeleportPlayersToPlayer1(play, LocalMP_FindPlayerByPort(play, 1));
+    LocalMP_TeleportPlayersToPlayer1(play, player1);
 }
 
 static void LocalMP_FollowPlayer1AreaLoad(PlayState* play) {
@@ -201,6 +227,17 @@ static void LocalMP_FollowPlayer1AreaLoad(PlayState* play) {
     }
 
     if ((currentRoom < 0) || (currentRoom == sLocalMPLastMainRoom)) {
+        return;
+    }
+
+    // Check if player 1 is in a warp/tunnel transition
+    bool player1InWarp = (player1->csAction != 0) ||
+                         (player1->stateFlags1 & (PLAYER_STATE1_LOADING | PLAYER_STATE1_IN_CUTSCENE));
+
+    if (player1InWarp) {
+        // Player 1 is in a warp/tunnel - defer teleport until transition completes
+        sLocalMPPlayer1InWarp = true;
+        sLocalMPPendingWarpTeleport = true;
         return;
     }
 
@@ -1372,6 +1409,7 @@ static bool LocalMP_DrawSplitScreen(PlayState* play) {
             Matrix_MtxFToMtx(MATRIX_CHECKFLOATS(&play->billboardMtxF), Graph_Alloc(play->state.gfxCtx, sizeof(Mtx)));
 
         gSPSegment(POLY_OPA_DISP++, 0x01, play->billboardMtx);
+        gSPSegment(POLY_XLU_DISP++, 0x01, play->billboardMtx);
 
         if (i == 0) {
             mainView = play->view;
@@ -3076,6 +3114,7 @@ void Play_Draw(PlayState* play) {
             Matrix_MtxFToMtx(MATRIX_CHECKFLOATS(&play->billboardMtxF), Graph_Alloc(gfxCtx, sizeof(Mtx)));
 
         gSPSegment(POLY_OPA_DISP++, 0x01, play->billboardMtx);
+        gSPSegment(POLY_XLU_DISP++, 0x01, play->billboardMtx);
 
         if ((HREG(80) != 10) || (HREG(92) != 0)) {
             Gfx* gfxP;
@@ -3548,6 +3587,9 @@ void Play_InitScene(PlayState* play, s32 spawn) {
     func_80096FD4(play, &play->roomCtx.curRoom);
     YREG(15) = 0;
     gSaveContext.worldMapArea = 0;
+    // Reset warp teleport tracking on scene init
+    sLocalMPPlayer1InWarp = false;
+    sLocalMPPendingWarpTeleport = false;
     Scene_ExecuteCommands(play, play->sceneSegment);
     Play_InitEnvironment(play, play->skyboxId);
 }

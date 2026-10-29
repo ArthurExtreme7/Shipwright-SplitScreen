@@ -235,7 +235,7 @@ void EnBom_Explode(EnBom* this, PlayState* play) {
     }
 
     if (this->timer == 0) {
-        player = GET_PLAYER(play);
+        player = Player_GetOwnerForActor(play, &this->actor);
 
         if ((player->stateFlags1 & PLAYER_STATE1_CARRYING_ACTOR) && (player->heldActor == &this->actor)) {
             player->actor.child = NULL;

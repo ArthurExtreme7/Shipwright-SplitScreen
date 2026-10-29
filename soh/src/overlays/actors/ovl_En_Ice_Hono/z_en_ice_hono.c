@@ -187,7 +187,7 @@ void EnIceHono_Destroy(Actor* thisx, PlayState* play) {
 }
 
 u32 EnIceHono_InBottleRange(EnIceHono* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = Actor_GetClosestPlayer(play, &this->actor);
 
     if (this->actor.xzDistToPlayer < 60.0f) {
         Vec3f tempPos;

@@ -334,6 +334,9 @@ s32 Player_InflictDamage(PlayState* play, Player* this, s32 damage);
 s32 Player_InflictDamageModified(PlayState* play, Player* this, s32 damage, u8 modified);
 void Player_StartTalking(PlayState* play, Actor* actor);
 
+static s32 Player_TryCsActionImpl(PlayState* play, Player* this, Actor* actor, s32 csAction);
+static void Player_StartTalkingImpl(PlayState* play, Player* this, Actor* actor);
+
 void Player_Action_80840450(Player* this, PlayState* play);
 void Player_Action_808407CC(Player* this, PlayState* play);
 void Player_Action_Idle(Player* this, PlayState* play);
@@ -1689,9 +1692,19 @@ BAD_RETURN(s32) func_80832224(Player* this) {
 }
 
 s32 Player_IsTalking(PlayState* play) {
-    Player* this = GET_PLAYER(play);
+    Actor* actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head;
 
-    return CHECK_FLAG_ALL(this->actor.flags, ACTOR_FLAG_TALK);
+    while (actor != NULL) {
+        if ((actor->id == ACTOR_PLAYER) && (actor->update != NULL)) {
+            Player* player = (Player*)actor;
+            if (CHECK_FLAG_ALL(player->actor.flags, ACTOR_FLAG_TALK)) {
+                return true;
+            }
+        }
+        actor = actor->next;
+    }
+
+    return false;
 }
 
 void Player_AnimPlayOnce(PlayState* play, Player* this, LinkAnimationHeader* anim) {
@@ -2427,6 +2440,8 @@ void Player_InitExplosiveIA(PlayState* play, Player* this) {
         Actor_SpawnAsChild(&play->actorCtx, &this->actor, play, explosiveInfo->actorId, this->actor.world.pos.x,
                            this->actor.world.pos.y, this->actor.world.pos.z, 0, this->actor.shape.rot.y, 0, 0);
     if (spawnedActor != NULL) {
+        spawnedActor->home.rot.z = this->isSecondPlayer ? this->controllerPort : 1;
+
         if ((explosiveType != 0) && (play->bombchuBowlingStatus != 0)) {
             if (!CVarGetInteger(CVAR_CHEAT("InfiniteAmmo"), 0)) {
                 play->bombchuBowlingStatus--;
@@ -2454,6 +2469,10 @@ void Player_InitHookshotIA(PlayState* play, Player* this) {
     this->heldActor =
         Actor_SpawnAsChild(&play->actorCtx, &this->actor, play, ACTOR_ARMS_HOOK, this->actor.world.pos.x,
                            this->actor.world.pos.y, this->actor.world.pos.z, 0, this->actor.shape.rot.y, 0, 0);
+
+    if (this->heldActor != NULL) {
+        this->heldActor->home.rot.z = this->isSecondPlayer ? this->controllerPort : 1;
+    }
 }
 
 void Player_InitBoomerangIA(PlayState* play, Player* this) {
@@ -2786,7 +2805,8 @@ static void Player_HandleOriginalMultiplayerItemCycle(Player* this, PlayState* p
         return;
     }
 
-    if (Player_InCsMode(play) || (play->pauseCtx.state != 0) || (play->transitionTrigger != TRANS_TRIGGER_OFF)) {
+    if (Player_InBlockingCsMode(play, this) || (this->unk_6AD == 4) || (play->pauseCtx.state != 0) ||
+        (play->transitionTrigger != TRANS_TRIGGER_OFF)) {
         return;
     }
 
@@ -3785,9 +3805,10 @@ s32 func_808359FC(Player* this, PlayState* play) {
             (EnBoom*)Actor_Spawn(&play->actorCtx, play, ACTOR_EN_BOOM, posX, this->actor.world.pos.y + 30.0f, posZ,
                                  this->actor.focus.rot.x, yaw, 0, 0);
 
-        this->boomerangActor = &boomerang->actor;
-
         if (boomerang != NULL) {
+            boomerang->actor.home.rot.z = this->isSecondPlayer ? this->controllerPort : 1;
+            this->boomerangActor = &boomerang->actor;
+
             boomerang->moveTo = this->focusActor;
             boomerang->returnTimer = 20;
             this->stateFlags1 |= PLAYER_STATE1_BOOMERANG_THROWN;
@@ -4365,7 +4386,8 @@ void Player_UpdateZTargeting(Player* this, PlayState* play) {
             if (!(this->stateFlags1 & PLAYER_STATE1_BOOMERANG_THROWN) &&
                 ((this->heldItemAction != PLAYER_IA_FISHING_POLE) || (this->unk_860 == 0)) &&
                 GameInteractor_Should(VB_TOGGLE_Z_TARGET_SWITCH_DIRECTION,
-                                      CHECK_BTN_ALL(sControlInput->press.button, BTN_Z))) {
+                                      CHECK_BTN_ALL(sControlInput->press.button, BTN_Z) ||
+                                          ((this->actor.category != ACTORCAT_PLAYER) && zButtonHeld))) {
 
                 if (this->actor.category == ACTORCAT_PLAYER) {
                     if (this->isSecondPlayer) {
@@ -4377,8 +4399,11 @@ void Player_UpdateZTargeting(Player* this, PlayState* play) {
                         nextLockOnActor = play->actorCtx.targetCtx.arrowPointedActor;
                     }
                 } else {
-                    // Dark Link will always lock onto the player.
-                    nextLockOnActor = &GET_PLAYER(play)->actor;
+                    // Dark Link will lock onto the closest active player.
+                    Player* closestPlayer = Actor_GetClosestPlayer(play, &this->actor);
+
+                    nextLockOnActor =
+                        (closestPlayer != NULL) ? &closestPlayer->actor : &GET_PLAYER(play)->actor;
                 }
 
                 // Get saved Z Target setting.
@@ -5831,8 +5856,12 @@ Actor* Player_SpawnFairy(PlayState* play, Player* this, Vec3f* arg2, Vec3f* arg3
     Player_GetRelativePosition(this, arg2, arg3, &pos);
     fairy = Actor_Spawn(&play->actorCtx, play, ACTOR_EN_ELF, pos.x, pos.y, pos.z, 0, 0, 0, type);
 
-    if ((fairy != NULL) && (type == FAIRY_NAVI)) {
-        fairy->parent = &this->actor;
+    if (fairy != NULL) {
+        fairy->home.rot.z = this->isSecondPlayer ? this->controllerPort : 1;
+
+        if (type == FAIRY_NAVI) {
+            fairy->parent = &this->actor;
+        }
     }
 
     return fairy;
@@ -5897,7 +5926,7 @@ s32 Player_ActionHandler_1(Player* this, PlayState* play) {
 
             if (this->doorType <= PLAYER_DOORTYPE_AJAR) {
                 doorActor->textId = 0xD0;
-                Player_StartTalking(play, doorActor);
+                Player_StartTalkingImpl(play, this, doorActor);
                 return 0;
             }
 
@@ -7215,7 +7244,7 @@ s32 Player_ActionHandler_Talk(Player* this, PlayState* play) {
                     // trading.
                     this->currentMask = sSavedCurrentMask;
                     if (GameInteractor_Should(VB_SKIP_TALKING, true)) {
-                        Player_StartTalking(play, talkOfferActor);
+                        Player_StartTalkingImpl(play, this, talkOfferActor);
                     }
                     return true;
                 }
@@ -13645,10 +13674,9 @@ void Player_Update(Actor* thisx, PlayState* play) {
     }
 
     if (GameInteractor_GetRandomWindActive()) {
-        Player* player = GET_PLAYER(play);
-        player->pushedSpeed = 3.0f;
+        this->pushedSpeed = 3.0f;
         // Play fan sound (too annoying)
-        // func_8002F974(&player->actor, NA_SE_EV_WIND_TRAP - SFX_FLAG);
+        // func_8002F974(&this->actor, NA_SE_EV_WIND_TRAP - SFX_FLAG);
     }
 
     GameInteractor_ExecuteOnPlayerUpdate();
@@ -15484,7 +15512,7 @@ s32 func_8084DFF4(PlayState* play, Player* this) {
                 gSaveContext.nextCutsceneIndex = 0xFFF1;
                 play->transitionType = TRANS_TYPE_SANDSTORM_END;
                 this->stateFlags1 &= ~PLAYER_STATE1_IN_CUTSCENE;
-                Player_TryCsAction(play, NULL, 8);
+                Player_TryCsActionImpl(play, this, NULL, 8);
             }
 
             // Set unk_862 to 0 early to not have the game draw non-custom colored models for a split second.
@@ -15582,11 +15610,11 @@ void Player_Action_8084E3C4(Player* this, PlayState* play) {
         func_8005B1A4(Play_GetCamera(play, 0));
 
         if ((this->talkActor != NULL) && (this->talkActor == this->unk_6A8)) {
-            Player_StartTalking(play, this->talkActor);
+            Player_StartTalkingImpl(play, this, this->talkActor);
         } else if (this->naviTextId < 0) {
             this->talkActor = this->naviActor;
             this->naviActor->textId = -this->naviTextId;
-            Player_StartTalking(play, this->talkActor);
+            Player_StartTalkingImpl(play, this, this->talkActor);
         } else if (!Player_ActionHandler_13(this, play)) {
             func_8083A098(this, &gPlayerAnim_link_normal_okarina_end, play);
         }
@@ -15602,7 +15630,7 @@ void Player_Action_8084E3C4(Player* this, PlayState* play) {
         this->csAction = 0;
         this->stateFlags1 &= ~PLAYER_STATE1_IN_CUTSCENE;
 
-        Player_TryCsAction(play, NULL, 8);
+        Player_TryCsActionImpl(play, this, NULL, 8);
         play->mainCamera.unk_14C &= ~8;
 
         this->stateFlags1 |= PLAYER_STATE1_IN_ITEM_CS | PLAYER_STATE1_IN_CUTSCENE;
@@ -15622,9 +15650,14 @@ void Player_Action_8084E604(Player* this, PlayState* play) {
         func_8083A098(this, &gPlayerAnim_link_normal_light_bom_end, play);
     } else if (LinkAnimation_OnFrame(&this->skelAnime, 3.0f)) {
         Inventory_ChangeAmmo(ITEM_NUT, -1);
-        Actor_Spawn(&play->actorCtx, play, ACTOR_EN_ARROW, this->bodyPartsPos[PLAYER_BODYPART_R_HAND].x,
-                    this->bodyPartsPos[PLAYER_BODYPART_R_HAND].y, this->bodyPartsPos[PLAYER_BODYPART_R_HAND].z, 4000,
-                    this->actor.shape.rot.y, 0, ARROW_NUT);
+        Actor* nut = Actor_Spawn(&play->actorCtx, play, ACTOR_EN_ARROW, this->bodyPartsPos[PLAYER_BODYPART_R_HAND].x,
+                                 this->bodyPartsPos[PLAYER_BODYPART_R_HAND].y,
+                                 this->bodyPartsPos[PLAYER_BODYPART_R_HAND].z, 4000, this->actor.shape.rot.y, 0,
+                                 ARROW_NUT);
+
+        if (nut != NULL) {
+            nut->home.rot.z = this->isSecondPlayer ? this->controllerPort : 1;
+        }
         Player_PlayVoiceSfx(this, NA_SE_VO_LI_SWORD_N);
     }
 
@@ -15657,7 +15690,7 @@ void Player_Action_8084E6D4(Player* this, PlayState* play) {
                         this->exchangeItemId = EXCH_ITEM_NONE;
 
                         if (func_8084B4D4(play, this) == 0) {
-                            Player_StartTalking(play, this->talkActor);
+                            Player_StartTalkingImpl(play, this, this->talkActor);
                         }
                     } else {
                         func_8084DFAC(play, this);
@@ -15906,6 +15939,7 @@ void Player_Action_SwingBottle(Player* this, PlayState* play) {
                         this->stateFlags1 |= PLAYER_STATE1_IN_ITEM_CS | PLAYER_STATE1_IN_CUTSCENE;
                     }
                     this->interactRangeActor->parent = &this->actor;
+                    this->interactRangeActor->home.rot.z = this->isSecondPlayer ? this->controllerPort : 1;
 
                     Player_UpdateBottleHeld(play, this, catchInfo->itemId, ABS(catchInfo->itemAction));
                     if (!shouldSkipBottleCutscene) {
@@ -15972,11 +16006,15 @@ void Player_Action_8084EFC0(Player* this, PlayState* play) {
 
     if (LinkAnimation_OnFrame(&this->skelAnime, 76.0f)) {
         BottleDropInfo* dropInfo = &D_80854A28[this->itemAction - PLAYER_IA_BOTTLE_FISH];
+        Actor* dropped = Actor_Spawn(
+            &play->actorCtx, play, dropInfo->actorId,
+            (Math_SinS(this->actor.shape.rot.y) * 5.0f) + this->leftHandPos.x, this->leftHandPos.y,
+            (Math_CosS(this->actor.shape.rot.y) * 5.0f) + this->leftHandPos.z, 0x4000, this->actor.shape.rot.y, 0,
+            dropInfo->actorParams);
 
-        Actor_Spawn(&play->actorCtx, play, dropInfo->actorId,
-                    (Math_SinS(this->actor.shape.rot.y) * 5.0f) + this->leftHandPos.x, this->leftHandPos.y,
-                    (Math_CosS(this->actor.shape.rot.y) * 5.0f) + this->leftHandPos.z, 0x4000, this->actor.shape.rot.y,
-                    0, dropInfo->actorParams);
+        if (dropped != NULL) {
+            dropped->home.rot.z = this->isSecondPlayer ? this->controllerPort : 1;
+        }
 
         Player_UpdateBottleHeld(play, this, ITEM_BOTTLE, PLAYER_IA_BOTTLE);
         return;
@@ -16003,7 +16041,7 @@ void Player_Action_ExchangeItem(Player* this, PlayState* play) {
                 this->actor.flags |= ACTOR_FLAG_TALK;
             }
 
-            Player_StartTalking(play, talkActor);
+            Player_StartTalkingImpl(play, this, talkActor);
         } else {
             GetItemEntry giEntry = ItemTable_Retrieve(D_80854528[this->exchangeItemId - 1]);
 
@@ -17857,13 +17895,24 @@ void Player_Action_CsAction(Player* this, PlayState* play) {
 }
 
 int Player_IsDroppingFish(PlayState* play) {
-    Player* this = GET_PLAYER(play);
+    Actor* actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head;
 
-    return (Player_Action_8084EFC0 == this->actionFunc) && (this->itemAction == PLAYER_IA_BOTTLE_FISH);
+    while (actor != NULL) {
+        if ((actor->id == ACTOR_PLAYER) && (actor->update != NULL)) {
+            Player* player = (Player*)actor;
+            if ((Player_Action_8084EFC0 == player->actionFunc) && (player->itemAction == PLAYER_IA_BOTTLE_FISH)) {
+                return true;
+            }
+        }
+        actor = actor->next;
+    }
+
+    return false;
 }
 
 s32 Player_StartFishing(PlayState* play) {
-    Player* this = GET_PLAYER(play);
+    static Vec3f fishingSpot = { -1589.0f, 53.0f, -43.0f };
+    Player* this = Actor_GetClosestPlayerFromPos(play, &fishingSpot);
 
     func_80832564(play, this);
     Player_UseItem(play, this, ITEM_FISHING_POLE);
@@ -17893,9 +17942,7 @@ s32 func_80852F38(PlayState* play, Player* this) {
  *
  * @return  true if successful starting a `csAction`, false if not
  */
-s32 Player_TryCsAction(PlayState* play, Actor* actor, s32 csAction) {
-    Player* this = GET_PLAYER(play);
-
+static s32 Player_TryCsActionImpl(PlayState* play, Player* this, Actor* actor, s32 csAction) {
     if (!Player_InBlockingCsMode(play, this)) {
         func_80832564(play, this);
         Player_SetupAction(play, this, Player_Action_CsAction, 0);
@@ -17906,6 +17953,12 @@ s32 Player_TryCsAction(PlayState* play, Actor* actor, s32 csAction) {
     }
 
     return false;
+}
+
+s32 Player_TryCsAction(PlayState* play, Actor* actor, s32 csAction) {
+    Player* this = Actor_GetClosestPlayer(play, actor);
+
+    return Player_TryCsActionImpl(play, this, actor, csAction);
 }
 
 void func_80853080(Player* this, PlayState* play) {
@@ -17933,10 +17986,7 @@ s32 Player_InflictDamageModified(PlayState* play, Player* this, s32 damage, u8 m
  * This function does not concern trading exchange items.
  * For item exchanges see relevant code in `Player_ActionHandler_13` and `Player_Action_ExchangeItem`.
  */
-void Player_StartTalking(PlayState* play, Actor* actor) {
-    Player* this = GET_PLAYER(play);
-    s32 pad;
-
+static void Player_StartTalkingImpl(PlayState* play, Player* this, Actor* actor) {
     if ((this->talkActor != NULL) || (actor == this->naviActor) ||
         CHECK_FLAG_ALL(actor->flags, ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_TALK_WITH_C_UP)) {
         actor->flags |= ACTOR_FLAG_TALK;
@@ -17946,8 +17996,6 @@ void Player_StartTalking(PlayState* play, Actor* actor) {
     this->exchangeItemId = EXCH_ITEM_NONE;
 
     if (actor->textId == 0xFFFF) {
-        // Player will stand and look at the actor with no text appearing.
-        // This can be used to delay text from appearing, for example.
         Player_SetCsActionWithHaltedActors(play, actor, 1);
         actor->flags |= ACTOR_FLAG_TALK;
         Player_PutAwayHeldItem(play, this);
@@ -18001,4 +18049,9 @@ void Player_StartTalking(PlayState* play, Actor* actor) {
         this->naviActor->flags |= ACTOR_FLAG_TALK;
         func_80835EA4(play, 0xB);
     }
+}
+
+void Player_StartTalking(PlayState* play, Actor* actor) {
+    Player* this = Actor_GetClosestPlayer(play, actor);
+    Player_StartTalkingImpl(play, this, actor);
 }

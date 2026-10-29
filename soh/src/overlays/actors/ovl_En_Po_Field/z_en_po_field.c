@@ -243,7 +243,7 @@ void EnPoField_SetupAppear(EnPoField* this) {
 }
 
 void EnPoField_SetupCirclePlayer(EnPoField* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = Actor_GetClosestPlayer(play, &this->actor);
 
     Animation_PlayLoop(&this->skelAnime, &gPoeFieldFloatAnim);
     this->collider.base.acFlags |= AC_ON;
@@ -366,7 +366,7 @@ void EnPoField_SetupInteractWithSoul(EnPoField* this) {
 }
 
 void EnPoField_CorrectYPos(EnPoField* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = Actor_GetClosestPlayer(play, &this->actor);
 
     if (this->unk_194 == 0) {
         this->unk_194 = 32;
@@ -387,7 +387,7 @@ void EnPoField_CorrectYPos(EnPoField* this, PlayState* play) {
 }
 
 f32 EnPoField_SetFleeSpeed(EnPoField* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = Actor_GetClosestPlayer(play, &this->actor);
     f32 speed = ((player->stateFlags1 & PLAYER_STATE1_ON_HORSE) && player->rideActor != NULL)
                     ? player->rideActor->speedXZ
                     : 12.0f;
@@ -405,7 +405,7 @@ f32 EnPoField_SetFleeSpeed(EnPoField* this, PlayState* play) {
 }
 
 void EnPoField_WaitForSpawn(EnPoField* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = Actor_GetClosestPlayer(play, &this->actor);
     f32 spawnDist;
     s32 i;
     s32 bgId;
@@ -473,7 +473,7 @@ void EnPoField_Appear(EnPoField* this, PlayState* play) {
 }
 
 void EnPoField_CirclePlayer(EnPoField* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = Actor_GetClosestPlayer(play, &this->actor);
     s32 temp_v1 = 16 - this->unk_194;
 
     SkelAnime_Update(&this->skelAnime);

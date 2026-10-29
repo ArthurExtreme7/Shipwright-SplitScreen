@@ -190,10 +190,14 @@ Actor* EnTorch2_GetAttackItem(PlayState* play, Player* this) {
     }
 }
 
-s32 EnTorch2_SwingSword(PlayState* play, Input* input, Player* this) {
+s32 EnTorch2_SwingSword(PlayState* play, Input* input, Player* this, Player* targetPlayer) {
     f32 noAttackChance = 0.0f;
     s32 attackDelay = 7;
-    Player* player = GET_PLAYER(play);
+    Player* player = targetPlayer;
+
+    if (player == NULL) {
+        player = GET_PLAYER(play);
+    }
 
     if ((this->linearVelocity < 0.0f) || (player->linearVelocity < 0.0f)) {
         return 0;
@@ -238,8 +242,8 @@ void EnTorch2_Backflip(Player* this, Input* input, Actor* thisx) {
 
 void EnTorch2_Update(Actor* thisx, PlayState* play2) {
     PlayState* play = play2;
-    Player* player2 = GET_PLAYER(play2);
-    Player* player = player2;
+    // In splitscreen, Dark Link should track and react to the closest player, not just player 1
+    Player* player = Actor_GetClosestPlayer(play, thisx);
     Player* this = (Player*)thisx;
     Input* input = &sInput;
     Camera* camera;
@@ -253,6 +257,10 @@ void EnTorch2_Update(Actor* thisx, PlayState* play2) {
     u32 pad54;
     f32 sp50;
     s16 sp4E;
+
+    if (player == NULL) {
+        return;
+    }
 
     sp5A = player->actor.shape.rot.y - this->actor.shape.rot.y;
     input->cur.button = 0;
@@ -381,7 +389,7 @@ void EnTorch2_Update(Actor* thisx, PlayState* play2) {
                         this->actor.flags |= ACTOR_FLAG_ATTENTION_ENABLED;
                     } else if (sSwordJumpState == 1) {
                         if (sSwordJumpTimer < 16) {
-                            EnTorch2_SwingSword(play, input, this);
+                            EnTorch2_SwingSword(play, input, this, player);
                             sSwordJumpState++;
                         } else if (sSwordJumpTimer == 19) {
                             func_800F4190(&this->actor.projectedPos, NA_SE_VO_LI_AUTO_JUMP);
@@ -458,12 +466,12 @@ void EnTorch2_Update(Actor* thisx, PlayState* play2) {
                         if ((90.0f >= this->actor.xzDistToPlayer) && (this->actor.xzDistToPlayer > 70.0f) &&
                             (ABS(sp5A) >= 0x7800) &&
                             (this->actor.isTargeted || !(player->stateFlags1 & PLAYER_STATE1_SHIELDING))) {
-                            EnTorch2_SwingSword(play, input, this);
+                            EnTorch2_SwingSword(play, input, this, player);
                         } else if (((this->actor.xzDistToPlayer <= 70.0f) ||
                                     ((this->actor.xzDistToPlayer <= 80.0f + sp50) &&
                                      (player->meleeWeaponState != 0))) &&
                                    (this->meleeWeaponState == 0)) {
-                            if (!EnTorch2_SwingSword(play, input, this) && (this->meleeWeaponState == 0) &&
+                            if (!EnTorch2_SwingSword(play, input, this, player) && (this->meleeWeaponState == 0) &&
                                 (sCounterState == 0)) {
                                 EnTorch2_Backflip(this, input, &this->actor);
                             }
@@ -486,7 +494,7 @@ void EnTorch2_Update(Actor* thisx, PlayState* play2) {
                                 EnTorch2_Backflip(this, input, &this->actor);
                             }
                         } else if (((ABS(sp5A) < 0x7800) && (ABS(sp5A) >= 0x3000)) ||
-                                   !EnTorch2_SwingSword(play, input, this)) {
+                                   !EnTorch2_SwingSword(play, input, this, player)) {
                             sStickAngle = this->actor.yawTowardsPlayer;
                             sStickTilt = 127.0f;
                             if (!this->actor.isTargeted) {

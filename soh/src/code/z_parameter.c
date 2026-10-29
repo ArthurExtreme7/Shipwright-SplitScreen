@@ -49,6 +49,8 @@ extern MessageTableEntry* sJpnMessageEntryTablePtr;
 #define LOCAL_MP_INDEPENDENT_SLOT_USAGE_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.IndependentSlotUsage")
 #define LOCAL_MP_SECOND_ITEM_SLOT_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.SecondItemSlot")
 #define LOCAL_MP_SECOND_ITEM_SLOT_SIDE_BY_SIDE_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.SecondItemSlotSideBySide")
+#define LOCAL_MP_HUD_MINIMAP_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.HUD.Minimap")
+#define LOCAL_MP_HUD_RUPEES_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.HUD.Rupees")
 
 typedef struct {
     s16 x;
@@ -64,24 +66,32 @@ static const LocalMpHudOffset sLocalMpHudHardcodedOffsets[4][LOCAL_MP_HUD_ELEMEN
         /* Sword  */ { { -3, -9 }, { -3, -3 } },
         /* Items  */ { { -3, -9 }, { -3, -3 } },
         /* Magic  */ { { 0, -18 }, { 0, -18 } },
+        /* Minimap */ { { 0, -18 }, { 0, -18 } },
+        /* Rupees  */ { { 0, -18 }, { 0, -18 } },
     },
     {
         /* Hearts */ { { 0, -10 }, { 0, -15 } },
         /* Sword  */ { { 0, -10 }, { 0, -19 } },
         /* Items  */ { { 0, -10 }, { 0, -19 } },
         /* Magic  */ { { 0, -11 }, { 0, -11 } },
+        /* Minimap */ { { 0, -11 }, { 0, -11 } },
+        /* Rupees  */ { { 0, -11 }, { 0, -11 } },
     },
     {
         /* Hearts */ { { -6, -12 }, { -6, -15 } },
         /* Sword  */ { { -6, -12 }, { -6, -19 } },
         /* Items  */ { { -6, -12 }, { -6, -19 } },
         /* Magic  */ { { -6, -11 }, { -6, -11 } },
+        /* Minimap */ { { -6, -11 }, { -6, -11 } },
+        /* Rupees  */ { { -6, -11 }, { -6, -11 } },
     },
     {
         /* Hearts */ { { -3, -13 }, { -3, -13 } },
         /* Sword  */ { { -3, -12 }, { -3, -17 } },
         /* Items  */ { { -3, -12 }, { -3, -17 } },
         /* Magic  */ { { -3, -9 }, { -3, -9 } },
+        /* Minimap */ { { -3, -9 }, { -3, -9 } },
+        /* Rupees  */ { { -3, -9 }, { -3, -9 } },
     },
 };
 
@@ -98,7 +108,7 @@ int16_t LocalMP_GetHudOffset(uint8_t controllerPort, uint8_t element, uint8_t ax
 
 #if LOCAL_MP_HUD_LAYOUT_EDITOR
     {
-        static const char* elementNames[LOCAL_MP_HUD_ELEMENT_COUNT] = { "Hearts", "Sword", "Items", "Magic" };
+        static const char* elementNames[LOCAL_MP_HUD_ELEMENT_COUNT] = { "Hearts", "Sword", "Items", "Magic", "Minimap", "Rupees" };
         char cvar[96];
 
         snprintf(cvar, sizeof(cvar), "gEnhancements.LocalMultiplayer.HUD.Editor.Player%d.%s%s", (s32)controllerPort,
@@ -7625,6 +7635,10 @@ void Interface_Draw(PlayState* play) {
     bool fullUi = !CVarGetInteger(CVAR_ENHANCEMENT("MinimalUI"), 0) || !R_MINIMAP_DISABLED || play->pauseCtx.state != 0;
     s16 localMultiplayerPlayerCount = Interface_GetLocalMultiplayerPlayerCount();
     bool localMultiplayerEnabled = localMultiplayerPlayerCount > 1;
+    bool localMultiplayerShowMinimap = localMultiplayerEnabled && CVarGetInteger(LOCAL_MP_HUD_MINIMAP_CVAR, 1);
+    // Show rupees if enabled in settings, or if game is paused (so player can see rupees in pause menu)
+    bool localMultiplayerShowRupees =
+        localMultiplayerEnabled && (CVarGetInteger(LOCAL_MP_HUD_RUPEES_CVAR, 1) || play->pauseCtx.state != 0);
     s32 originalQuickItemModeEnabled = Interface_IsOriginalMultiplayerItemModeEnabled();
     // #region SOH [NTSC]
     s32 languageOffset = gSaveContext.language;
@@ -7752,9 +7766,11 @@ void Interface_Draw(PlayState* play) {
                     PosY_RC = PosY_RC_ori;
                     PosX_RC = PosX_RC_ori;
                 }
-                gDPSetPrimColor(OVERLAY_DISP++, 0, 0, rColor.r, rColor.g, rColor.b, interfaceCtx->magicAlpha);
-                OVERLAY_DISP = Gfx_TextureIA8(OVERLAY_DISP, gRupeeCounterIconTex, 16, 16, PosX_RC, PosY_RC, 16, 16,
-                                              1 << 10, 1 << 10);
+                if (localMultiplayerShowRupees) {
+                    gDPSetPrimColor(OVERLAY_DISP++, 0, 0, rColor.r, rColor.g, rColor.b, interfaceCtx->magicAlpha);
+                    OVERLAY_DISP = Gfx_TextureIA8(OVERLAY_DISP, gRupeeCounterIconTex, 16, 16, PosX_RC, PosY_RC, 16,
+                                                  16, 1 << 10, 1 << 10);
+                }
             }
 
             if (GameInteractor_Should(VB_RENDER_KEY_COUNTER, true)) {
@@ -7854,7 +7870,7 @@ void Interface_Draw(PlayState* play) {
                 }
             }
 
-            if (GameInteractor_Should(VB_RENDER_RUPEE_COUNTER, true)) {
+            if (GameInteractor_Should(VB_RENDER_RUPEE_COUNTER, true) && localMultiplayerShowRupees) {
                 // Rupee Counter
                 gDPPipeSync(OVERLAY_DISP++);
 
@@ -7908,7 +7924,9 @@ void Interface_Draw(PlayState* play) {
             Interface_DrawMagicBar(play);
         }
 
-        Minimap_Draw(play);
+        if (localMultiplayerShowMinimap) {
+            Minimap_Draw(play);
+        }
 
         if ((R_PAUSE_MENU_MODE != 2) && (R_PAUSE_MENU_MODE != 3)) {
             s32 useSplitTargetViewport = false;
