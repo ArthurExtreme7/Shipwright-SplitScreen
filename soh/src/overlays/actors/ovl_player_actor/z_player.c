@@ -5333,7 +5333,7 @@ s32 func_808382DC(Player* this, PlayState* play) {
                         respawnInfo = &fallingSpikeTrapRespawn;
                     }
 
-                    Play_SetupRespawnPoint(play, RESPAWN_MODE_DOWN, 0xDFF);
+                    Play_SetupRespawnPoint(play, this, RESPAWN_MODE_DOWN, 0xDFF);
                     gSaveContext.respawn[RESPAWN_MODE_DOWN].pos = respawnInfo->pos;
                     gSaveContext.respawn[RESPAWN_MODE_DOWN].yaw = respawnInfo->yaw;
                 }
@@ -11392,9 +11392,9 @@ s32 func_80845BA0(PlayState* play, Player* this, f32* arg2, s32 arg3) {
     return sp2C;
 }
 
-s32 func_80845C68(PlayState* play, s32 arg1) {
+s32 func_80845C68(PlayState* play, Player* this, s32 arg1) {
     if (arg1 == 0) {
-        Play_SetupRespawnPoint(play, RESPAWN_MODE_DOWN, 0xDFF);
+        Play_SetupRespawnPoint(play, this, RESPAWN_MODE_DOWN, 0xDFF);
     }
     gSaveContext.respawn[RESPAWN_MODE_DOWN].data = 0;
     return arg1;
@@ -11455,7 +11455,7 @@ void Player_Action_80845CA4(Player* this, PlayState* play) {
                 if (playerCam != NULL) {
                     func_8005B1A4(playerCam);
                 }
-                func_80845C68(play, gSaveContext.respawn[RESPAWN_MODE_DOWN].data);
+                func_80845C68(play, this, gSaveContext.respawn[RESPAWN_MODE_DOWN].data);
 
                 if (!Player_ActionHandler_Talk(this, play)) {
                     func_8083CF5C(this, play);
@@ -11526,7 +11526,7 @@ void Player_Action_80845EF8(Player* this, PlayState* play) {
             if (playerCam != NULL) {
                 func_8005B1A4(playerCam);
             }
-            Play_SetupRespawnPoint(play, 0, 0xDFF);
+            Play_SetupRespawnPoint(play, this, 0, 0xDFF);
         }
         return;
     }
@@ -12093,7 +12093,7 @@ void Player_Init(Actor* thisx, PlayState* play2) {
         gSaveContext.showTitleCard = true;
     }
 
-    if (func_80845C68(play, (respawnFlag == 2) ? 1 : 0) == 0) {
+    if (func_80845C68(play, this, (respawnFlag == 2) ? 1 : 0) == 0) {
         gSaveContext.respawn[RESPAWN_MODE_DOWN].playerParams = (thisx->params & 0xFF) | 0xD00;
     }
 
@@ -16705,7 +16705,7 @@ void Player_Action_808507F4(Player* this, PlayState* play) {
 
             if (this->av2.actionVar2 == 0) {
                 gSaveContext.respawn[RESPAWN_MODE_TOP].data = 1;
-                Play_SetupRespawnPoint(play, RESPAWN_MODE_TOP, 0x6FF);
+                Play_SetupRespawnPoint(play, this, RESPAWN_MODE_TOP, 0x6FF);
                 gSaveContext.fw.set = 1;
                 gSaveContext.fw.pos.x = gSaveContext.respawn[RESPAWN_MODE_DOWN].pos.x;
                 gSaveContext.fw.pos.y = gSaveContext.respawn[RESPAWN_MODE_DOWN].pos.y;

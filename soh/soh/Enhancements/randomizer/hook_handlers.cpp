@@ -2562,7 +2562,8 @@ void RandomizerOnPlayerUpdateHandler() {
         } else {
             auto respawn = swimSpecialRespawnInfo.find(gSaveContext.entranceIndex);
             if (respawn != swimSpecialRespawnInfo.end()) {
-                Play_SetupRespawnPoint(gPlayState, RESPAWN_MODE_DOWN, 0xDFF);
+                Player* player = Actor_GetClosestPlayer(gPlayState, NULL);
+                Play_SetupRespawnPoint(gPlayState, player, RESPAWN_MODE_DOWN, 0xDFF);
                 if (gPlayState->sceneNum == gEntranceTable[gSaveContext.entranceIndex].scene) {
                     gSaveContext.respawn[RESPAWN_MODE_DOWN].roomIndex =
                         gPlayState->setupEntranceList[gEntranceTable[gSaveContext.entranceIndex].spawn].room;

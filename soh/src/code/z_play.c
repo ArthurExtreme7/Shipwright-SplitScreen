@@ -1862,10 +1862,17 @@ Gfx* Play_SetFog(PlayState* play, Gfx* gfx) {
 
 void Play_Destroy(GameState* thisx) {
     PlayState* play = (PlayState*)thisx;
-    Player* player = GET_PLAYER(play);
+    Actor* actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head;
 
-    GameInteractor_ExecuteOnPlayDestroy();
-    LocalMP_ClearSplitScreenCameras(play);
+    while (actor != NULL) {
+        if ((actor->id == ACTOR_PLAYER) && (actor->update != NULL)) {
+            Player* player = (Player*)actor;
+            GameInteractor_ExecuteOnPlayDestroy();
+            LocalMP_ClearSplitScreenCameras(play);
+            break;
+        }
+        actor = actor->next;
+    }
 
     play->state.gfxCtx->callback = NULL;
     play->state.gfxCtx->callbackParam = 0;
@@ -1895,7 +1902,15 @@ void Play_Destroy(GameState* thisx) {
 
     if (gSaveContext.linkAge != play->linkAgeOnLoad) {
         Inventory_SwapAgeEquipment();
-        Player_SetEquipmentData(play, player);
+        Actor* actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head;
+        while (actor != NULL) {
+            if ((actor->id == ACTOR_PLAYER) && (actor->update != NULL)) {
+                Player* player = (Player*)actor;
+                Player_SetEquipmentData(play, player);
+                break;
+            }
+            actor = actor->next;
+        }
     }
 
     func_80031C3C(&play->actorCtx, play);
@@ -2270,7 +2285,7 @@ void Play_Init(GameState* thisx) {
         ; // Empty Loop
     }
 
-    player = GET_PLAYER(play);
+    player = LocalMP_FindPlayerByPort(play, 1);
     if (player != NULL) {
         if (play->roomCtx.curRoom.num >= 0) {
             player->actor.room = play->roomCtx.curRoom.num;
@@ -2312,7 +2327,7 @@ void Play_Init(GameState* thisx) {
     Environment_PlaySceneSequence(play);
     gSaveContext.seqId = play->sequenceCtx.seqId;
     gSaveContext.natureAmbienceId = play->sequenceCtx.natureAmbienceId;
-    func_8002DF18(play, GET_PLAYER(play));
+    func_8002DF18(play, player);
     AnimationContext_Update(play, &play->animationCtx);
     gSaveContext.respawnFlag = 0;
 
@@ -3874,8 +3889,7 @@ void Play_SetRespawnData(PlayState* play, s32 respawnMode, s16 entranceIndex, s3
     respawnData->tempCollectFlags = play->actorCtx.flags.tempCollect;
 }
 
-void Play_SetupRespawnPoint(PlayState* play, s32 respawnMode, s32 playerParams) {
-    Player* player = GET_PLAYER(play);
+void Play_SetupRespawnPoint(PlayState* play, Player* player, s32 respawnMode, s32 playerParams) {
     s32 entranceIndex;
     s8 roomIndex;
 
@@ -3918,7 +3932,8 @@ void Play_LoadToLastEntrance(PlayState* play) {
 }
 
 void Play_TriggerRespawn(PlayState* play) {
-    Play_SetupRespawnPoint(play, RESPAWN_MODE_DOWN, 0xDFF);
+    Player* player = Actor_GetClosestPlayer(play, NULL);
+    Play_SetupRespawnPoint(play, player, RESPAWN_MODE_DOWN, 0xDFF);
     Play_LoadToLastEntrance(play);
 }
 

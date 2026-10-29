@@ -1551,7 +1551,7 @@ void Actor_UpdatePos(Actor* actor) {
 }
 
 void Actor_UpdateVelocityXZGravity(Actor* actor) {
-    Player* player = GET_PLAYER(gPlayState);
+    Player* player = (actor->id == ACTOR_PLAYER) ? (Player*)actor : GET_PLAYER(gPlayState);
     uint8_t inCutscene = player->stateFlags1 & PLAYER_STATE1_CLIMBING_LADDER ||
                          player->stateFlags1 & PLAYER_STATE1_IN_CUTSCENE ||
                          player->stateFlags2 & PLAYER_STATE2_CRAWLING;
@@ -2484,7 +2484,7 @@ u32 Actor_ProcessTalkRequest(Actor* actor, PlayState* play) {
 }
 
 s32 func_8002F1C4(Actor* actor, PlayState* play, f32 arg2, f32 arg3, u32 exchangeItemId) {
-    Player* player = GET_PLAYER(play);
+    Player* player = Actor_GetClosestPlayer(play, actor);
     f32 xzDistToPlayer = Actor_WorldDistXZToActor(actor, &player->actor);
     f32 yDistToPlayer = Actor_HeightDiff(actor, &player->actor);
 
@@ -2528,7 +2528,7 @@ u32 Actor_TextboxIsClosing(Actor* actor, PlayState* play) {
 }
 
 s8 func_8002F368(PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = Actor_GetClosestPlayer(play, NULL);
 
     return player->exchangeItemId;
 }
@@ -2560,7 +2560,7 @@ u32 Actor_HasParent(Actor* actor, PlayState* play) {
  * \return true if the player can receive an item, false if not.
  */
 s32 GiveItemEntryWithoutActor(PlayState* play, GetItemEntry getItemEntry) {
-    Player* player = GET_PLAYER(play);
+    Player* player = Actor_GetClosestPlayer(play, NULL);
 
     if (!(player->stateFlags1 &
           (PLAYER_STATE1_DEAD | PLAYER_STATE1_CHARGING_SPIN_ATTACK | PLAYER_STATE1_HANGING_OFF_LEDGE |
@@ -2600,7 +2600,7 @@ s32 GiveItemEntryWithoutActor(PlayState* play, GetItemEntry getItemEntry) {
  * \return true if the player can receive an item, false if not.
  */
 s32 GiveItemEntryFromActor(Actor* actor, PlayState* play, GetItemEntry getItemEntry, f32 xzRange, f32 yRange) {
-    Player* player = GET_PLAYER(play);
+    Player* player = Actor_GetClosestPlayer(play, actor);
     f32 xzDistToPlayer = Actor_WorldDistXZToActor(actor, &player->actor);
     f32 yDistToPlayer = Actor_HeightDiff(actor, &player->actor);
     s16 yawTowardsPlayer = Actor_WorldYawTowardActor(actor, &player->actor);
@@ -2707,7 +2707,7 @@ s32 Actor_OfferGetItem(Actor* actor, PlayState* play, s32 getItemId, f32 xzRange
         return false;
     }
 
-    Player* player = GET_PLAYER(play);
+    Player* player = Actor_GetClosestPlayer(play, actor);
     f32 xzDistToPlayer = Actor_WorldDistXZToActor(actor, &player->actor);
     f32 yDistToPlayer = Actor_HeightDiff(actor, &player->actor);
     s16 yawTowardsPlayer = Actor_WorldYawTowardActor(actor, &player->actor);
@@ -2771,7 +2771,7 @@ void func_8002F5C4(Actor* actorA, Actor* actorB, PlayState* play) {
 }
 
 void func_8002F5F0(Actor* actor, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = Actor_GetClosestPlayer(play, actor);
 
     if (actor->xyzDistToPlayerSq < player->closestSecretDistSq) {
         player->closestSecretDistSq = actor->xyzDistToPlayerSq;
@@ -2787,7 +2787,7 @@ s32 Actor_IsMounted(PlayState* play, Actor* horse) {
 }
 
 u32 Actor_SetRideActor(PlayState* play, Actor* horse, s32 mountSide) {
-    Player* player = GET_PLAYER(play);
+    Player* player = Actor_GetClosestPlayer(play, horse);
 
     if (!(player->stateFlags1 &
           (PLAYER_STATE1_DEAD | PLAYER_STATE1_CARRYING_ACTOR | PLAYER_STATE1_CHARGING_SPIN_ATTACK |
@@ -2810,7 +2810,7 @@ s32 Actor_NotMounted(PlayState* play, Actor* horse) {
 }
 
 void func_8002F698(PlayState* play, Actor* actor, f32 arg2, s16 arg3, f32 arg4, u32 arg5, u32 arg6) {
-    Player* player = (actor != NULL) ? Actor_FindClosestActivePlayer(play, actor, GET_PLAYER(play)) : GET_PLAYER(play);
+    Player* player = (actor != NULL) ? Actor_FindClosestActivePlayer(play, actor, GET_PLAYER(play)) : Actor_GetClosestPlayer(play, NULL);
 
     if (player == NULL) {
         return;
@@ -3225,7 +3225,8 @@ void Actor_UpdateAll(PlayState* play, ActorContext* actorCtx) {
     }
 
     if (KREG(0) == -100) {
-        refActor = &GET_PLAYER(play)->actor;
+        Player* player = Actor_GetClosestPlayer(play, NULL);
+        refActor = &player->actor;
         KREG(0) = 0;
         Actor_Spawn(&play->actorCtx, play, ACTOR_EN_CLEAR_TAG, refActor->world.pos.x, refActor->world.pos.y + 100.0f,
                     refActor->world.pos.z, 0, 0, 0, 1);
@@ -4142,14 +4143,19 @@ Actor* Actor_Delete(ActorContext* actorCtx, Actor* actor, PlayState* play) {
     Actor* newHead;
     ActorDBEntry* dbEntry;
 
-    player = GET_PLAYER(play);
-
     // Execute before actor memory is freed
     GameInteractor_ExecuteOnActorDestroy(actor);
 
-    if ((player != NULL) && (actor == player->focusActor)) {
-        Player_ReleaseLockOn(player);
-        Camera_ChangeMode(Play_GetCamera(play, Play_GetActiveCamId(play)), 0);
+    Actor* playerActor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head;
+    while (playerActor != NULL) {
+        if ((playerActor->id == ACTOR_PLAYER) && (playerActor->update != NULL)) {
+            Player* player = (Player*)playerActor;
+            if (actor == player->focusActor) {
+                Player_ReleaseLockOn(player);
+                Camera_ChangeMode(Play_GetCamera(play, Play_GetActiveCamId(play)), 0);
+            }
+        }
+        playerActor = playerActor->next;
     }
 
     if (actor == actorCtx->targetCtx.arrowPointedActor) {
@@ -5308,7 +5314,7 @@ void func_80034CC4(PlayState* play, SkelAnime* skelAnime, OverrideLimbDraw overr
 }
 
 s16 Actor_UpdateAlphaByDistance(Actor* actor, PlayState* play, s16 alpha, f32 radius) {
-    Player* player = GET_PLAYER(play);
+    Player* player = Actor_GetClosestPlayer(play, actor);
     f32 distance;
 
     if ((play->csCtx.state != CS_STATE_IDLE) || (gDbgCamEnabled)) {
@@ -5387,9 +5393,19 @@ s32 func_80035124(Actor* actor, PlayState* play) {
 }
 
 u8 func_800353E8(PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Actor* actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head;
 
-    return player->unk_845;
+    while (actor != NULL) {
+        if ((actor->id == ACTOR_PLAYER) && (actor->update != NULL)) {
+            Player* player = (Player*)actor;
+            if (player->unk_845 != 0) {
+                return player->unk_845;
+            }
+        }
+        actor = actor->next;
+    }
+
+    return 0;
 }
 
 /**
@@ -5416,7 +5432,7 @@ Actor* Actor_FindNearby(PlayState* play, Actor* refActor, s16 actorId, u8 actorC
 }
 
 s32 func_800354B4(PlayState* play, Actor* actor, f32 range, s16 arg3, s16 arg4, s16 arg5) {
-    Player* player = Actor_FindClosestActivePlayer(play, actor, GET_PLAYER(play));
+    Player* player = Actor_FindClosestActivePlayer(play, actor, Actor_GetClosestPlayer(play, NULL));
     s16 var1;
     s16 var2;
 
@@ -5462,14 +5478,20 @@ void func_800355B8(PlayState* play, Vec3f* pos) {
 }
 
 u8 func_800355E4(PlayState* play, Collider* collider) {
-    Player* player = GET_PLAYER(play);
+    Actor* actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head;
 
-    if ((collider->acFlags & AC_TYPE_PLAYER) && (player->meleeWeaponState != 0) &&
-        (player->meleeWeaponAnimation == 0x16)) {
-        return true;
-    } else {
-        return false;
+    while (actor != NULL) {
+        if ((actor->id == ACTOR_PLAYER) && (actor->update != NULL)) {
+            Player* player = (Player*)actor;
+            if ((collider->acFlags & AC_TYPE_PLAYER) && (player->meleeWeaponState != 0) &&
+                (player->meleeWeaponAnimation == 0x16)) {
+                return true;
+            }
+        }
+        actor = actor->next;
     }
+
+    return false;
 }
 
 u8 Actor_ApplyDamage(Actor* actor) {
@@ -7045,7 +7067,7 @@ s32 func_80037CB8(PlayState* play, Actor* actor, s16 arg2) {
 }
 
 s32 func_80037D98(PlayState* play, Actor* actor, s16 arg2, s32* arg3) {
-    Player* player = GET_PLAYER(play);
+    Player* player = Actor_GetClosestPlayer(play, actor);
     s16 var;
     s16 sp2C;
     s16 sp2A;
@@ -7130,7 +7152,7 @@ s32 func_80037FC8(Actor* actor, Vec3f* arg1, Vec3s* arg2, Vec3s* arg3) {
 }
 
 s32 func_80038154(PlayState* play, Actor* actor, Vec3s* arg2, Vec3s* arg3, f32 arg4) {
-    Player* player = GET_PLAYER(play);
+    Player* player = Actor_GetClosestPlayer(play, actor);
     s32 pad;
     Vec3f sp2C;
     s16 var;

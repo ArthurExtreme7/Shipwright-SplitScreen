@@ -684,7 +684,7 @@ void func_80997220(DoorShutter* this, PlayState* play) {
             play->roomCtx.unk_30 ^= 1;
         }
         func_80097534(play, &play->roomCtx);
-        Play_SetupRespawnPoint(play, RESPAWN_MODE_DOWN, 0x0EFF);
+        Play_SetupRespawnPoint(play, player, RESPAWN_MODE_DOWN, 0x0EFF);
     }
     this->unk_164 = 0;
     this->dyna.actor.velocity.y = 0.0f;
