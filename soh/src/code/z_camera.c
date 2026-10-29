@@ -28,7 +28,16 @@ static s32 Camera_IsSplitScreenEnabled(void) {
 
 static Player* sLocalMPCameraActionPlayer = NULL;
 
+// Forward declarations
+static s32 Camera_GetDataIdxForPoly(Camera* camera, s32* bgId, CollisionPoly* poly);
+
 void LocalMP_SetCameraActionPlayer(Player* player) {
+    // Don't set action player for crawlspace - it uses background camera data (camDataIdx),
+    // not action camera. Setting action player for crawlspace causes camera routing issues
+    // where main camera gets redirected to secondary player's split camera.
+    if ((player != NULL) && (player->stateFlags2 & PLAYER_STATE2_CRAWLING)) {
+        return;
+    }
     sLocalMPCameraActionPlayer = player;
 }
 
@@ -52,6 +61,27 @@ Camera* Camera_GetPlayerCamera(PlayState* play, Player* player) {
     }
 
     return NULL;
+}
+
+void LocalMP_ForceCameraCamDataIdxUpdate(PlayState* play, Player* player) {
+    Camera* camera = Camera_GetPlayerCamera(play, player);
+
+    if (camera != NULL) {
+        // Force the camera to recompute its camDataIdx based on the player's current floor poly
+        camera->camDataIdx = -1;
+        camera->prevCamDataIdx = -1;
+        camera->nextCamDataIdx = -1;
+
+        // Immediately compute and apply the correct camDataIdx for the player's current floor
+        CollisionPoly* floorPoly = player->actor.floorPoly;
+        s32 bgId = player->actor.floorBgId;
+        if (floorPoly != NULL) {
+            s32 camDataIdx = Camera_GetDataIdxForPoly(camera, &bgId, floorPoly);
+            if (camDataIdx >= 0) {
+                Camera_ChangeDataIdx(camera, camDataIdx);
+            }
+        }
+    }
 }
 
 Camera* Camera_ResolvePlayerActionCamera(Camera* camera) {

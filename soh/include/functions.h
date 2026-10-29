@@ -770,6 +770,7 @@ s32 func_8005B198(void);
 s16 func_8005B1A4(Camera* camera);
 void LocalMP_SetCameraActionPlayer(Player* player);
 Camera* Camera_GetPlayerCamera(PlayState* play, Player* player);
+void LocalMP_ForceCameraCamDataIdxUpdate(PlayState* play, Player* player);
 Camera* Camera_ResolvePlayerActionCamera(Camera* camera);
 DamageTable* DamageTable_Get(s32 index);
 void DamageTable_Clear(DamageTable* table);

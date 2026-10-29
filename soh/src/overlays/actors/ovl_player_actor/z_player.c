@@ -8718,8 +8718,6 @@ s32 Player_TryEnteringCrawlspace(Player* this, PlayState* play, u32 interactWall
                 f32 wallPolyNormZ = COLPOLY_GET_NORMAL(wallPoly->normal.z);
                 f32 distToInteractWall = this->distToInteractWall;
 
-                // Set up wait-for-put-away FIRST to avoid clearing anim movement flags
-                Player_SetupWaitForPutAway(play, this, func_8083A40C);
                 this->stateFlags2 |= PLAYER_STATE2_CRAWLING;
                 this->actor.shape.rot.y = this->yaw = this->actor.wallYaw + 0x8000;
                 this->actor.world.pos.x = xVertex1 + (distToInteractWall * wallPolyNormX);
@@ -8727,14 +8725,21 @@ s32 Player_TryEnteringCrawlspace(Player* this, PlayState* play, u32 interactWall
                 func_80832224(this);
                 this->actor.prevPos = this->actor.world.pos;
 
-                // Start crawlspace entry animation with movement AFTER wait action is set up
-                // Use Player_AnimReplacePlayOnceSetSpeed to properly combine animation + movement flags
+                // Start crawlspace entry animation with movement FIRST
+                // This ensures root motion moves player into crawlspace before action changes
                 if (GameInteractor_Should(VB_CRAWL_SPEED_ENTER, true)) {
                     Player_AnimReplacePlayOnceSetSpeed(play, this, &gPlayerAnim_link_child_tunnel_start,
                                                        0x9D, (4.0f / 3.0f));
                 } else {
                     Player_StartAnimMovement(play, this, 0x9D);
                 }
+
+                // Force camera camDataIdx update for this player's camera (main or split)
+                // so the crawlspace background camera data takes effect immediately
+                LocalMP_ForceCameraCamDataIdxUpdate(play, this);
+
+                // Set up wait-for-put-away AFTER animation/movement is started
+                Player_SetupWaitForPutAway(play, this, func_8083A40C);
                 return true;
             }
         }
