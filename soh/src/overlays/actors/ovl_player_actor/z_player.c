@@ -8718,6 +8718,7 @@ s32 Player_TryEnteringCrawlspace(Player* this, PlayState* play, u32 interactWall
                 f32 wallPolyNormZ = COLPOLY_GET_NORMAL(wallPoly->normal.z);
                 f32 distToInteractWall = this->distToInteractWall;
 
+                // Set up wait-for-put-away FIRST to avoid clearing anim movement flags
                 Player_SetupWaitForPutAway(play, this, func_8083A40C);
                 this->stateFlags2 |= PLAYER_STATE2_CRAWLING;
                 this->actor.shape.rot.y = this->yaw = this->actor.wallYaw + 0x8000;
@@ -8725,10 +8726,15 @@ s32 Player_TryEnteringCrawlspace(Player* this, PlayState* play, u32 interactWall
                 this->actor.world.pos.z = zVertex1 + (distToInteractWall * wallPolyNormZ);
                 func_80832224(this);
                 this->actor.prevPos = this->actor.world.pos;
+
+                // Start crawlspace entry animation with movement AFTER wait action is set up
+                // Use Player_AnimReplacePlayOnceSetSpeed to properly combine animation + movement flags
                 if (GameInteractor_Should(VB_CRAWL_SPEED_ENTER, true)) {
-                    Player_AnimPlayOnce(play, this, &gPlayerAnim_link_child_tunnel_start);
+                    Player_AnimReplacePlayOnceSetSpeed(play, this, &gPlayerAnim_link_child_tunnel_start,
+                                                       0x9D, (4.0f / 3.0f));
+                } else {
+                    Player_StartAnimMovement(play, this, 0x9D);
                 }
-                Player_StartAnimMovement(play, this, 0x9D);
                 return true;
             }
         }
