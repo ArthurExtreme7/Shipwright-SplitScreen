@@ -8817,13 +8817,14 @@ s32 Player_TryLeavingCrawlspace(Player* this, PlayState* play) {
             Player_SetupAction(play, this, Player_Action_8084C81C, 0);
 
             if (GameInteractor_Should(VB_CRAWL_SPEED_EXIT, true)) {
+                Camera* playerCam = Player_GetCameraForPlayerOrMain(play, this);
                 if (this->linearVelocity > 0.0f) {
                     // Leaving a crawlspace forwards
                     this->actor.shape.rot.y = this->actor.wallYaw + 0x8000;
                     Player_AnimPlayOnce(play, this, &gPlayerAnim_link_child_tunnel_end);
                     Player_StartAnimMovement(play, this, 0x9D);
-                    if (!this->isSecondPlayer) {
-                        OnePointCutscene_Init(play, 9601, 999, NULL, MAIN_CAM);
+                    if (playerCam != NULL) {
+                        OnePointCutscene_Init(play, 9601, 999, NULL, playerCam->thisIdx);
                     }
                 } else {
                     // Leaving a crawlspace backwards
@@ -8832,8 +8833,8 @@ s32 Player_TryLeavingCrawlspace(Player* this, PlayState* play) {
                                          Animation_GetLastFrame(&gPlayerAnim_link_child_tunnel_start), 0.0f,
                                          ANIMMODE_ONCE, 0.0f);
                     Player_StartAnimMovement(play, this, 0x9D);
-                    if (!this->isSecondPlayer) {
-                        OnePointCutscene_Init(play, 9602, 999, NULL, MAIN_CAM);
+                    if (playerCam != NULL) {
+                        OnePointCutscene_Init(play, 9602, 999, NULL, playerCam->thisIdx);
                     }
                 }
             }
