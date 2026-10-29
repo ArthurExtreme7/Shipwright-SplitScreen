@@ -638,7 +638,9 @@ static s32 sUpperBodyIsBusy = false; // see `Player_UpdateUpperBody`
 static s32 sFloorType = 0;
 static f32 sWaterSpeedFactor = 1.0f;    // Set to 0.5f in water, 1.0f otherwise. Influences different speed values.
 static f32 sInvWaterSpeedFactor = 1.0f; // Inverse of `sWaterSpeedFactor` (1.0f / sWaterSpeedFactor)
-static u32 sTouchedWallFlags = 0;
+static u32 sTouchedWallFlags[5] = { 0 }; // Indexed by controller port (1-4)
+
+#define PLAYER_TOUCHED_WALL_FLAGS(this) (sTouchedWallFlags[CLAMP((this)->controllerPort, 1, 4)])
 static u32 sConveyorSpeed = 0;
 static s16 sIsFloorConveyor = false;
 static s16 sConveyorYaw = 0;
@@ -5521,7 +5523,7 @@ s32 Player_ActionHandler_12(Player* this, PlayState* play) {
             return 0;
         }
 
-        if ((this->actor.wallBgId != BGCHECK_SCENE) && (sTouchedWallFlags & 0x40)) {
+        if ((this->actor.wallBgId != BGCHECK_SCENE) && (PLAYER_TOUCHED_WALL_FLAGS(this) & 0x40)) {
             if (this->ledgeClimbDelayTimer >= 6) {
                 this->stateFlags2 |= PLAYER_STATE2_DO_ACTION_CLIMB;
                 if (CHECK_BTN_ALL(sControlInput->press.button, BTN_A)) {
@@ -8763,7 +8765,7 @@ s32 func_8083F360(PlayState* play, Player* this, f32 arg1, f32 arg2, f32 arg3, f
         this->actor.bgCheckFlags |= 0x200;
         this->actor.wallBgId = wallBgId;
 
-        sTouchedWallFlags = func_80041DB8(&play->colCtx, wallPoly, wallBgId);
+        PLAYER_TOUCHED_WALL_FLAGS(this) = func_80041DB8(&play->colCtx, wallPoly, wallBgId);
 
         wallPolyNormalX = COLPOLY_GET_NORMAL(wallPoly->normal.x);
         wallPolyNormalZ = COLPOLY_GET_NORMAL(wallPoly->normal.z);
@@ -8795,7 +8797,7 @@ s32 func_8083F524(PlayState* play, Player* this) {
 s32 Player_TryLeavingCrawlspace(Player* this, PlayState* play) {
     s16 yawToWall;
 
-    if ((this->linearVelocity != 0.0f) && (this->actor.bgCheckFlags & 8) && (sTouchedWallFlags & 0x30)) {
+    if ((this->linearVelocity != 0.0f) && (this->actor.bgCheckFlags & 8) && (PLAYER_TOUCHED_WALL_FLAGS(this) & 0x30)) {
 
         // The exit wallYaws will always point inward on the crawlline
         // Interacting with the exit wall in front will have a yaw diff of 0x8000
@@ -8857,14 +8859,14 @@ s32 Player_ActionHandler_5(Player* this, PlayState* play) {
     if (!(this->stateFlags1 & PLAYER_STATE1_CARRYING_ACTOR) && (this->actor.bgCheckFlags & 0x200) &&
         (sShapeYawToTouchedWall < 0x3000)) {
 
-        if (((this->linearVelocity > 0.0f) && func_8083EC18(this, play, sTouchedWallFlags)) ||
-            Player_TryEnteringCrawlspace(this, play, sTouchedWallFlags)) {
+        if (((this->linearVelocity > 0.0f) && func_8083EC18(this, play, PLAYER_TOUCHED_WALL_FLAGS(this))) ||
+            Player_TryEnteringCrawlspace(this, play, PLAYER_TOUCHED_WALL_FLAGS(this))) {
             return 1;
         }
 
         if (!func_808332B8(this) &&
             ((this->linearVelocity == 0.0f) || !(this->stateFlags2 & PLAYER_STATE2_DO_ACTION_CLIMB)) &&
-            (sTouchedWallFlags & 0x40) && (this->actor.bgCheckFlags & 1) && (this->yDistToLedge >= 39.0f)) {
+            (PLAYER_TOUCHED_WALL_FLAGS(this) & 0x40) && (this->actor.bgCheckFlags & 1) && (this->yDistToLedge >= 39.0f)) {
 
             this->stateFlags2 |= PLAYER_STATE2_DO_ACTION_GRAB;
 
@@ -8948,7 +8950,7 @@ void func_8083FB7C(Player* this, PlayState* play) {
 
 s32 func_8083FBC0(Player* this, PlayState* play) {
     if (!CHECK_BTN_ALL(sControlInput->press.button, BTN_A) && (this->actor.bgCheckFlags & 0x200) &&
-        ((sTouchedWallFlags & 8) || (sTouchedWallFlags & 2) ||
+        ((PLAYER_TOUCHED_WALL_FLAGS(this) & 8) || (PLAYER_TOUCHED_WALL_FLAGS(this) & 2) ||
          func_80041E4C(&play->colCtx, this->actor.wallPoly, this->actor.wallBgId))) {
         return false;
     }
@@ -10796,7 +10798,7 @@ void Player_Action_8084411C(Player* this, PlayState* play) {
                         (this->linearVelocity > 0.0f)) {
                         if ((this->yDistToLedge >= 150.0f) &&
                             (this->controlStickDirections[this->controlStickDataIndex] == 0)) {
-                            func_8083EC18(this, play, sTouchedWallFlags);
+                            func_8083EC18(this, play, PLAYER_TOUCHED_WALL_FLAGS(this));
                         } else if ((this->ledgeClimbType >= 2) && (this->yDistToLedge < 150.0f) &&
                                    (((this->actor.world.pos.y - this->actor.floorHeight) + this->yDistToLedge) >
                                     (70.0f * this->ageProperties->unk_08))) {
@@ -12525,7 +12527,7 @@ void Player_ProcessSceneCollision(PlayState* play, Player* this) {
 
         yawDiff = this->actor.shape.rot.y - (s16)(this->actor.wallYaw + 0x8000);
 
-        sTouchedWallFlags = func_80041DB8(&play->colCtx, this->actor.wallPoly, this->actor.wallBgId);
+        PLAYER_TOUCHED_WALL_FLAGS(this) = func_80041DB8(&play->colCtx, this->actor.wallPoly, this->actor.wallBgId);
 
         // conflicts arise from these two being enabled at once, and with ClimbEverything on, FixVineFall is redundant
         // anyway
@@ -12536,7 +12538,7 @@ void Player_ProcessSceneCollision(PlayState* play, Player* this) {
              * margin to make sure it still hits a climbable poly. Then update the flags
              * in sTouchedWallFlags again and proceed as normal.
              */
-            if (sTouchedWallFlags & 8) {
+            if (PLAYER_TOUCHED_WALL_FLAGS(this) & 8) {
                 Vec3f checkPosA;
                 Vec3f checkPosB;
                 f32 yawCos;
@@ -12573,7 +12575,7 @@ void Player_ProcessSceneCollision(PlayState* play, Player* this) {
                     this->actor.wallYaw = Math_Atan2S(wallPoly->normal.z, wallPoly->normal.x);
                     yawDiff = this->actor.shape.rot.y - (s16)(this->actor.wallYaw + 0x8000);
 
-                    sTouchedWallFlags = func_80041DB8(&play->colCtx, this->actor.wallPoly, this->actor.wallBgId);
+                    PLAYER_TOUCHED_WALL_FLAGS(this) = func_80041DB8(&play->colCtx, this->actor.wallPoly, this->actor.wallBgId);
                 }
             }
         }

@@ -745,7 +745,9 @@ static void LocalMP_ClearSplitScreenCameras(PlayState* play) {
 static bool LocalMP_IsCameraSettingPlayerAnimation(s16 setting) {
     return (setting == CAM_SET_TURN_AROUND) ||          // bottle use, first-person item animations
            (setting == CAM_SET_SLOW_CHEST_CS) ||        // big-chest opening cutscene
-           (setting == CAM_SET_PIVOT_WATER_SURFACE);    // swimming/diving
+           (setting == CAM_SET_PIVOT_WATER_SURFACE) ||  // swimming/diving
+           (setting == CAM_SET_PIVOT_CRAWLSPACE) ||     // crawlspace pivot camera
+           (setting == CAM_SET_CRAWLSPACE);             // crawlspace rail camera
 }
 
 static bool LocalMP_IsCameraSettingStaticLocked(s16 setting) {
