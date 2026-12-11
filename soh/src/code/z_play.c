@@ -76,6 +76,7 @@ static u16 sMergedStartPrevCur = 0;
 static s32 sLocalMPLastTeleportRequest = 0;
 static s32 sLocalMPLastMainRoom = -1;
 static s32 sLocalMPLastMainScene = -1;
+static bool sLocalMPPlayer1CrawlspacePending = false;
 
 static void LocalMP_DrawDebugMarkers(PlayState* play);
 
@@ -149,6 +150,44 @@ static void LocalMP_TeleportPlayersToPlayer1(PlayState* play, Player* player1) {
         }
         actor = actor->next;
     }
+}
+
+// Called by the player actor when Player 1 starts entering a crawlspace.
+void LocalMP_NotifyPlayer1CrawlspaceEntered(void) {
+    sLocalMPPlayer1CrawlspacePending = true;
+}
+
+// Teleports all other players to Player 1 once he has fully finished crawling
+// through a crawlspace (or after the resulting transition has completed).
+// This runs regardless of the "Secondary Players Load Areas" setting.
+static void LocalMP_HandlePlayer1CrawlspaceTeleport(PlayState* play) {
+    Player* player1;
+
+    if (!sLocalMPPlayer1CrawlspacePending) {
+        return;
+    }
+
+    if (CVarGetInteger(LOCAL_MP_DISABLED_CVAR, 0) || (LocalMP_GetDesiredPlayerCount() <= 1)) {
+        sLocalMPPlayer1CrawlspacePending = false;
+        return;
+    }
+
+    player1 = LocalMP_FindPlayerByPort(play, 1);
+    if ((player1 == NULL) || (player1->actor.update == NULL)) {
+        return;
+    }
+
+    // Wait until Player 1 is fully out of the crawlspace and no transition is in progress.
+    if ((player1->stateFlags2 & PLAYER_STATE2_CRAWLING) ||
+        (player1->stateFlags1 & (PLAYER_STATE1_LOADING | PLAYER_STATE1_IN_CUTSCENE)) ||
+        (player1->csAction != 0) || (play->transitionTrigger != TRANS_TRIGGER_OFF) ||
+        (play->roomCtx.status != 0) || Play_InCsMode(play) || (play->pauseCtx.state != 0) ||
+        (play->pauseCtx.debugState != 0)) {
+        return;
+    }
+
+    LocalMP_TeleportPlayersToPlayer1(play, player1);
+    sLocalMPPlayer1CrawlspacePending = false;
 }
 
 static void LocalMP_TeleportOthersToPlayer1OnAreaLoad(PlayState* play) {
@@ -2913,6 +2952,7 @@ void Play_Update(PlayState* play) {
                         LocalMP_HandleTeleportAllToSelected(play);
                         Actor_UpdateAll(play, &play->actorCtx);
                         LocalMP_FollowPlayer1AreaLoad(play);
+                        LocalMP_HandlePlayer1CrawlspaceTeleport(play);
                     }
 
                     PLAY_LOG(3643);

@@ -316,6 +316,10 @@ static void EnKusa_OfferCarryToNearestPlayer(EnKusa* this, Player* player, f32 p
         return;
     }
 
+    if (fabsf(this->actor.world.pos.y - player->actor.world.pos.y) >= 10.0f) {
+        return;
+    }
+
     yawDiff = yawToPlayer - player->actor.world.rot.y;
     absYawDiff = ABS(yawDiff);
 

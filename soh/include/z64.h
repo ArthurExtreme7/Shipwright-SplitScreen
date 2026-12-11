@@ -95,13 +95,13 @@ typedef struct {
 
 typedef struct {
     /* 0x00000 */ u16 headMagic; // GFXPOOL_HEAD_MAGIC
-    /* 0x00008 */ Gfx polyOpaBuffer[0x2FC0];
-    /* 0x0BF08 */ Gfx polyXluBuffer[0x1000];
-    /* 0x0FF08 */ Gfx overlayBuffer[0x800];
-    /* 0x11F08 */ Gfx workBuffer[0x100];
-    /* 0x11308 */ Gfx unusedBuffer[0x40];
-    /* 0x12408 */ u16 tailMagic; // GFXPOOL_TAIL_MAGIC
-} GfxPool; // size = 0x24820
+    /* 0x00008 */ Gfx polyOpaBuffer[0xBF00];
+    /* 0x2FC08 */ Gfx polyXluBuffer[0x4000];
+    /* 0x3FC08 */ Gfx overlayBuffer[0x800];
+    /* 0x41C08 */ Gfx workBuffer[0x100];
+    /* 0x42008 */ Gfx unusedBuffer[0x40];
+    /* 0x42108 */ u16 tailMagic; // GFXPOOL_TAIL_MAGIC
+} GfxPool; // size = 0x42110
 
 typedef struct {
     /* 0x0000 */ u32    size;

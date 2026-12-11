@@ -250,6 +250,10 @@ static void ObjTsubo_OfferCarryToNearestPlayer(ObjTsubo* this, Player* player, s
         return;
     }
 
+    if (fabsf(this->actor.world.pos.y - player->actor.world.pos.y) >= 10.0f) {
+        return;
+    }
+
     yawDiff = yawToPlayer - player->actor.world.rot.y;
     absYawDiff = ABS(yawDiff);
 

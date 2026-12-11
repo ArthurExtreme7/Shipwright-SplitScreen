@@ -8663,6 +8663,12 @@ s32 Player_TryEnteringCrawlspace(Player* this, PlayState* play, u32 interactWall
     f32 zVertex2;
     s32 i;
 
+    // Local multiplayer: only Player 1 (controller port 1) may use crawlspaces.
+    // Players 2-4 are blocked regardless of the "Secondary Players Load Areas" setting.
+    if (this->controllerPort != 1) {
+        return false;
+    }
+
     if (!LINK_IS_ADULT && !(this->stateFlags1 & PLAYER_STATE1_IN_WATER) && (interactWallFlags & 0x30)) {
         if (!GameInteractor_Should(VB_CRAWL, true)) {
             return false;
@@ -8718,28 +8724,21 @@ s32 Player_TryEnteringCrawlspace(Player* this, PlayState* play, u32 interactWall
                 f32 wallPolyNormZ = COLPOLY_GET_NORMAL(wallPoly->normal.z);
                 f32 distToInteractWall = this->distToInteractWall;
 
+                Player_SetupWaitForPutAway(play, this, func_8083A40C);
                 this->stateFlags2 |= PLAYER_STATE2_CRAWLING;
                 this->actor.shape.rot.y = this->yaw = this->actor.wallYaw + 0x8000;
                 this->actor.world.pos.x = xVertex1 + (distToInteractWall * wallPolyNormX);
                 this->actor.world.pos.z = zVertex1 + (distToInteractWall * wallPolyNormZ);
                 func_80832224(this);
                 this->actor.prevPos = this->actor.world.pos;
-
-                // Start crawlspace entry animation with movement FIRST
-                // This ensures root motion moves player into crawlspace before action changes
                 if (GameInteractor_Should(VB_CRAWL_SPEED_ENTER, true)) {
-                    Player_AnimReplacePlayOnceSetSpeed(play, this, &gPlayerAnim_link_child_tunnel_start,
-                                                       0x9D, (4.0f / 3.0f));
-                } else {
-                    Player_StartAnimMovement(play, this, 0x9D);
+                    Player_AnimPlayOnce(play, this, &gPlayerAnim_link_child_tunnel_start);
                 }
+                Player_StartAnimMovement(play, this, 0x9D);
 
-                // Force camera camDataIdx update for this player's camera (main or split)
-                // so the crawlspace background camera data takes effect immediately
-                LocalMP_ForceCameraCamDataIdxUpdate(play, this);
-
-                // Set up wait-for-put-away AFTER animation/movement is started
-                Player_SetupWaitForPutAway(play, this, func_8083A40C);
+                // Local multiplayer: once Player 1 finishes crawling, notify the
+                // multiplayer system so all other players are teleported to him.
+                LocalMP_NotifyPlayer1CrawlspaceEntered();
                 return true;
             }
         }
@@ -8822,15 +8821,12 @@ s32 Player_TryLeavingCrawlspace(Player* this, PlayState* play) {
             Player_SetupAction(play, this, Player_Action_8084C81C, 0);
 
             if (GameInteractor_Should(VB_CRAWL_SPEED_EXIT, true)) {
-                Camera* playerCam = Player_GetCameraForPlayerOrMain(play, this);
                 if (this->linearVelocity > 0.0f) {
                     // Leaving a crawlspace forwards
                     this->actor.shape.rot.y = this->actor.wallYaw + 0x8000;
                     Player_AnimPlayOnce(play, this, &gPlayerAnim_link_child_tunnel_end);
                     Player_StartAnimMovement(play, this, 0x9D);
-                    if (playerCam != NULL) {
-                        OnePointCutscene_Init(play, 9601, 999, NULL, playerCam->thisIdx);
-                    }
+                    OnePointCutscene_Init(play, 9601, 999, NULL, MAIN_CAM);
                 } else {
                     // Leaving a crawlspace backwards
                     this->actor.shape.rot.y = this->actor.wallYaw;
@@ -8838,9 +8834,7 @@ s32 Player_TryLeavingCrawlspace(Player* this, PlayState* play) {
                                          Animation_GetLastFrame(&gPlayerAnim_link_child_tunnel_start), 0.0f,
                                          ANIMMODE_ONCE, 0.0f);
                     Player_StartAnimMovement(play, this, 0x9D);
-                    if (playerCam != NULL) {
-                        OnePointCutscene_Init(play, 9602, 999, NULL, playerCam->thisIdx);
-                    }
+                    OnePointCutscene_Init(play, 9602, 999, NULL, MAIN_CAM);
                 }
             }
 
