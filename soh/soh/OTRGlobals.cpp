@@ -1,4 +1,5 @@
 #include "OTRGlobals.h"
+#include "soh/Enhancements/debugger/LocalMPTestDriver.h"
 #include "OTRAudio.h"
 #include <algorithm>
 #include <atomic>
@@ -1772,7 +1773,7 @@ extern "C" void Graph_ProcessGfxCommands(Gfx* commands) {
     time -= fps;
 
     if (wnd != nullptr) {
-        wnd->SetTargetFps(fps);
+        wnd->SetTargetFps(LocalMPTest_IsActive() ? 1000 : fps);
     }
 
     // When the gfx debugger is active, only run with the final mtx
@@ -2093,7 +2094,13 @@ extern "C" uint32_t OTRGetCurrentHeight() {
     return OTRGlobals::Instance->context->GetWindow()->GetHeight();
 }
 
-Color_RGB8 GetColorForControllerLED() {
+// The light on a player's controller. The tunic and Navi are shared, health is their own.
+static Color_RGB8 GetColorForControllerLED(int port) {
+    Player* player = nullptr;
+    if (gPlayState) {
+        player = LocalMP_FindPlayerByPort(gPlayState, ((port == 0) && LocalMP_GetSoloPort()) ? LocalMP_GetSoloPort()
+                                                                                             : (port + 1));
+    }
     auto brightness = CVarGetFloat(CVAR_SETTING("LEDBrightness"), 1.0f) / 1.0f;
     Color_RGB8 color = { 0, 0, 0 };
     if (brightness > 0.0f) {
@@ -2169,11 +2176,11 @@ Color_RGB8 GetColorForControllerLED() {
         if (source == LED_SOURCE_CUSTOM) {
             color = CVarGetColor24(CVAR_SETTING("LEDPort1Color"), { 255, 255, 255 });
         }
-        if (gPlayState && (criticalOverride || source == LED_SOURCE_HEALTH)) {
-            if (HealthMeter_IsCritical(GET_PLAYER(gPlayState))) {
+        if (player && (criticalOverride || source == LED_SOURCE_HEALTH)) {
+            if (HealthMeter_IsCritical(player)) {
                 color = { 0xFF, 0, 0 };
             } else if (gSaveContext.healthCapacity != 0 && source == LED_SOURCE_HEALTH) {
-                if (gSaveContext.health / (float)gSaveContext.healthCapacity <= 0.4f) {
+                if (*Health_GetPtrForPlayer(player) / (float)gSaveContext.healthCapacity <= 0.4f) {
                     color = { 0xFF, 0xFF, 0 };
                 } else {
                     color = { 0, 0xFF, 0 };
@@ -2188,11 +2195,16 @@ Color_RGB8 GetColorForControllerLED() {
     return color;
 }
 
-extern "C" void OTRControllerCallback(uint8_t rumble) {
+extern "C" void OTRControllerCallback(uint8_t rumblePorts) {
     // We call this every tick, SDL accounts for this use and prevents driver spam
     // https://github.com/libsdl-org/SDL/blob/f17058b562c8a1090c0c996b42982721ace90903/src/joystick/SDL_joystick.c#L1114-L1144
-    Ship::Context::GetInstance()->GetControlDeck()->GetControllerByPort(0)->GetLED()->SetLEDColor(
-        GetColorForControllerLED());
+    for (int port = 3; port >= 0; port--) {
+        // Player 1 comes last, for a gamepad that is mapped to more than one port.
+        if ((port == 0) || (gPlayState && (LocalMP_GetSoloPort() == 0) && LocalMP_IsPortActive(port + 1))) {
+            Ship::Context::GetInstance()->GetControlDeck()->GetControllerByPort(port)->GetLED()->SetLEDColor(
+                GetColorForControllerLED(port));
+        }
+    }
 
     static std::shared_ptr<SohInputEditorWindow> controllerConfigWindow = nullptr;
     if (controllerConfigWindow == nullptr) {
@@ -2202,10 +2214,17 @@ extern "C" void OTRControllerCallback(uint8_t rumble) {
         return;
     }
 
-    if (rumble) {
-        Ship::Context::GetInstance()->GetControlDeck()->GetControllerByPort(0)->GetRumble()->StartRumble();
-    } else {
-        Ship::Context::GetInstance()->GetControlDeck()->GetControllerByPort(0)->GetRumble()->StopRumble();
+    // Stop first: the same gamepad can be mapped to more than one port.
+    auto controlDeck = Ship::Context::GetInstance()->GetControlDeck();
+    for (uint8_t port = 0; port < 4; port++) {
+        if (!(rumblePorts & (1 << port))) {
+            controlDeck->GetControllerByPort(port)->GetRumble()->StopRumble();
+        }
+    }
+    for (uint8_t port = 0; port < 4; port++) {
+        if (rumblePorts & (1 << port)) {
+            controlDeck->GetControllerByPort(port)->GetRumble()->StartRumble();
+        }
     }
 }
 

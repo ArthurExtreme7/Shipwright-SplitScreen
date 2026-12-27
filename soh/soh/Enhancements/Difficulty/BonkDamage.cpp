@@ -16,12 +16,13 @@ static constexpr BonkDamage CVAR_BONK_DAMAGE_DEFAULT = BONK_DAMAGE_NONE;
 
 static void RegisterBonkDamage() {
     COND_HOOK(OnPlayerBonk, CVAR_BONK_DAMAGE_SET, [] {
+        Player* player = LocalMP_GetUpdatingPlayer(gPlayState);
         uint16_t bonkDamage = 0;
         switch (CVAR_BONK_DAMAGE_VALUE) {
             case BONK_DAMAGE_NONE:
                 return;
             case BONK_DAMAGE_OHKO:
-                gSaveContext.health = 0;
+                *Health_GetPtrForPlayer(player) = 0;
                 return;
             case BONK_DAMAGE_QUARTER_HEART:
                 bonkDamage = 4;
@@ -45,9 +46,8 @@ static void RegisterBonkDamage() {
                 break;
         }
 
-        Health_ChangeBy(gPlayState, -bonkDamage, GET_PLAYER(gPlayState));
+        Health_ChangeBy(gPlayState, -bonkDamage, player);
         // Set invincibility to make Link flash red as a visual damage indicator.
-        Player* player = GET_PLAYER(gPlayState);
         player->invincibilityTimer = 28;
     });
 }

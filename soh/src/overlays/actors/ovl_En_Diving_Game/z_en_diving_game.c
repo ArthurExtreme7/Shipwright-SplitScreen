@@ -108,6 +108,7 @@ void EnDivingGame_Destroy(Actor* thisx, PlayState* play) {
     if (this->unk_31F == 0) {
         sHasSpawned = false;
         gSaveContext.timerState = TIMER_STATE_OFF;
+        LocalMP_EndMinigame();
     }
     Collider_DestroyCylinder(play, &this->collider);
 
@@ -183,6 +184,7 @@ void func_809EDCB0(EnDivingGame* this, PlayState* play) {
 
     Animation_Change(&this->skelAnime, &gZoraIdleAnim, 1.0f, 0.0f, (s16)frameCount, ANIMMODE_LOOP, -10.0f);
     this->notPlayingMinigame = true;
+    LocalMP_EndMinigame();
     this->actionFunc = EnDivingGame_Talk;
 }
 
@@ -243,6 +245,7 @@ void EnDivingGame_HandlePlayChoice(EnDivingGame* this, PlayState* play) {
             case 0: // Yes
                 if (gSaveContext.rupees >= 20) {
                     Rupees_ChangeBy(-20);
+                    LocalMP_SetMinigamePlayer(GET_PLAYER(play));
                     this->actor.textId = 0x4054;
                 } else {
                     this->actor.textId = 0x85;

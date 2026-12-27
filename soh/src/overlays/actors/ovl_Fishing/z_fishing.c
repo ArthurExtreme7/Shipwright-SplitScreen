@@ -432,6 +432,69 @@ static FishingEffect sFishingEffects[FISHING_EFFECT_COUNT];
 static Vec3f sStreamSoundProjectedPos;
 static s16 sFishOnHandParams;
 
+// sSubCamId while the pond only moves the view of the player who fishes; everybody else keeps their own.
+#define FISHING_OWN_VIEW (-2)
+
+// The whole pond follows one player: whoever rented the rod.
+static Player* Fishing_GetPlayer(PlayState* play) {
+    Player* fisher = LocalMP_GetMinigamePlayer(play);
+
+    return (fisher != NULL) ? fisher : GET_PLAYER(play);
+}
+
+static Input* Fishing_GetInput(PlayState* play) {
+    Player* fisher = LocalMP_GetMinigamePlayer(play);
+
+    return &play->state.input[(fisher != NULL) ? LocalMP_GetInputIndex(fisher->controllerPort - 1) : 0];
+}
+
+static Camera* Fishing_GetPlayerCamera(PlayState* play) {
+    Camera* camera = (sSubCamId == FISHING_OWN_VIEW) ? Camera_GetPlayerCamera(play, Fishing_GetPlayer(play)) : NULL;
+
+    return (camera != NULL) ? camera : Play_GetCamera(play, MAIN_CAM);
+}
+
+static void Fishing_TakeView(PlayState* play) {
+    Camera* camera;
+
+    if (LocalMP_WantsFollowCameras(play)) {
+        sSubCamId = FISHING_OWN_VIEW;
+    } else {
+        sSubCamId = Play_CreateSubCamera(play);
+        Play_ChangeCameraStatus(play, MAIN_CAM, CAM_STAT_WAIT);
+        Play_ChangeCameraStatus(play, sSubCamId, CAM_STAT_ACTIVE);
+    }
+    camera = Fishing_GetPlayerCamera(play);
+    sCameraEye = camera->eye;
+    sCameraAt = camera->at;
+}
+
+static void Fishing_ReturnView(PlayState* play) {
+    Camera* camera = Fishing_GetPlayerCamera(play);
+
+    camera->eye = sCameraEye;
+    camera->eyeNext = sCameraEye;
+    camera->at = sCameraAt;
+    if (sSubCamId != FISHING_OWN_VIEW) {
+        func_800C08AC(play, sSubCamId, 0);
+        func_80064534(play, &play->csCtx);
+        Environment_EnableUnderwaterLights(play, 0);
+        play->envCtx.adjFogNear = 0;
+    }
+    sSubCamId = 0;
+}
+
+static void Fishing_SetPlayerCsAction(Fishing* this, PlayState* play, s32 csAction) {
+    if (sSubCamId == FISHING_OWN_VIEW) {
+        Player_SetCsActionForPlayer(Fishing_GetPlayer(play), &this->actor, csAction);
+    } else {
+        Player_SetCsActionWithHaltedActors(play, &this->actor, csAction);
+    }
+}
+
+// The rod and its line move while they are drawn. With several viewports only the first one of a frame may move them.
+static s32 sIsDrawStep = true;
+
 u8 AllHyruleLoaches() {
     return CVarGetInteger(CVAR_ENHANCEMENT("CustomizeFishing"), 0) &&
            CVarGetInteger(CVAR_ENHANCEMENT("AllHyruleLoaches"), 0);
@@ -1617,7 +1680,7 @@ void Fishing_DrawLureHook(PlayState* play, Vec3f* pos, Vec3f* refPos, u8 hookInd
     f32 offsetY;
     Vec3f posSrc = { 0.0f, 0.0f, 1.0f };
     Vec3f posStep;
-    Player* player = GET_PLAYER(play);
+    Player* player = Fishing_GetPlayer(play);
 
     OPEN_DISPS(play->state.gfxCtx);
 
@@ -1649,7 +1712,9 @@ void Fishing_DrawLureHook(PlayState* play, Vec3f* pos, Vec3f* refPos, u8 hookInd
 
     Matrix_Translate(pos->x, pos->y, pos->z, MTXMODE_NEW);
 
-    if ((player->actor.speedXZ == 0.0f) && (sLureWigglePosY == 0.0f)) {
+    if (!sIsDrawStep) {
+        // Already turned this frame.
+    } else if ((player->actor.speedXZ == 0.0f) && (sLureWigglePosY == 0.0f)) {
         Math_ApproachF(&sLureHookRotY[hookIndex], ry, 0.1f, 0.3f);
     } else {
         sLureHookRotY[hookIndex] = ry;
@@ -1718,7 +1783,7 @@ void Fishing_UpdateSinkingLure(PlayState* play) {
     Vec3f sp88;
     f32 offsetX;
     f32 offsetZ;
-    Player* player = GET_PLAYER(play);
+    Player* player = Fishing_GetPlayer(play);
 
     posSrc.z = 0.85f;
 
@@ -1779,7 +1844,9 @@ void Fishing_DrawSinkingLure(PlayState* play) {
 
     OPEN_DISPS(play->state.gfxCtx);
 
-    Fishing_UpdateSinkingLure(play);
+    if (sIsDrawStep) {
+        Fishing_UpdateSinkingLure(play);
+    }
 
     if (sLurePos.y < WATER_SURFACE_Y(play)) {
         Gfx_SetupDL_25Opa(play->state.gfxCtx);
@@ -1831,7 +1898,7 @@ void Fishing_DrawLureAndLine(PlayState* play, Vec3f* linePos, Vec3f* lineRot) {
     s16 i;
     s16 spooled = sRodLineSpooled;
     s32 pad;
-    Player* player = GET_PLAYER(play);
+    Player* player = Fishing_GetPlayer(play);
 
     OPEN_DISPS(play->state.gfxCtx);
 
@@ -1861,7 +1928,9 @@ void Fishing_DrawLureAndLine(PlayState* play, Vec3f* linePos, Vec3f* lineRot) {
         sLurePos = sReelLinePos[LINE_SEG_COUNT - 1];
         sLureRot.x = sReelLineRot[LINE_SEG_COUNT - 2].x + M_PI;
 
-        if ((player->actor.speedXZ == 0.0f) && (D_80B7E0B0 == 0)) {
+        if (!sIsDrawStep) {
+            // Already turned this frame.
+        } else if ((player->actor.speedXZ == 0.0f) && (D_80B7E0B0 == 0)) {
             Math_ApproachF(&sLureRot.y, sReelLineRot[LINE_SEG_COUNT - 2].y, 0.1f, 0.2f);
         } else {
             sLureRot.y = sReelLineRot[LINE_SEG_COUNT - 2].y;
@@ -1993,11 +2062,15 @@ void Fishing_DrawRod(PlayState* play) {
     f32 lureXZLen;
     f32 spC4;
     f32 spC0;
-    Input* input = &play->state.input[0];
-    Player* player = GET_PLAYER(play);
+    Input* input = Fishing_GetInput(play);
+    Player* player = Fishing_GetPlayer(play);
     s32 pad;
 
     OPEN_DISPS(play->state.gfxCtx);
+
+    if (!sIsDrawStep) {
+        goto drawRod;
+    }
 
     if (sRodHitTimer != 0) {
         sRodHitTimer--;
@@ -2067,6 +2140,7 @@ void Fishing_DrawRod(PlayState* play) {
         }
     }
 
+drawRod:
     Gfx_SetupDL_25Opa(play->state.gfxCtx);
 
     gSPDisplayList(POLY_OPA_DISP++, gFishingRodMaterialDL);
@@ -2142,12 +2216,12 @@ void Fishing_UpdateLure(Fishing* this, PlayState* play) {
     f32 lengthCasted;
     f32 lureXZLen;
     s16 i;
-    Player* player = GET_PLAYER(play);
+    Player* player = Fishing_GetPlayer(play);
     Vec3f zeroVec = { 0.0f, 0.0f, 0.0f };
     Vec3f spA8;
     Vec3f sp9C;
     Vec3f sp90;
-    Input* input = &play->state.input[0];
+    Input* input = Fishing_GetInput(play);
     Vec3f sp80;
     f32 sp7C;
     f32 sp78;
@@ -2970,8 +3044,8 @@ void Fishing_UpdateFish(Actor* thisx, PlayState* play2) {
     s16 rotYStep;
     Fishing* this = (Fishing*)thisx;
     PlayState* play = play2;
-    Player* player = GET_PLAYER(play);
-    Input* input = &play->state.input[0];
+    Player* player = Fishing_GetPlayer(play);
+    Input* input = Fishing_GetInput(play);
     f32 spD8;
     f32 phi_f0;
     f32 phi_f2;
@@ -3897,7 +3971,9 @@ void Fishing_UpdateFish(Actor* thisx, PlayState* play2) {
                 player->unk_860 = 3;
                 func_800A9F6C(0.0f, 1, 3, 1);
                 sFishesCaught++;
-                func_80064520(play, &play->csCtx);
+                if (sSubCamId != FISHING_OWN_VIEW) {
+                    func_80064520(play, &play->csCtx);
+                }
                 sFishingPlayerCinematicState = 100;
                 sCatchCamX = 45.0f;
                 sRodCastState = 5;
@@ -4401,7 +4477,7 @@ void Fishing_HandleLilyPadContact(FishingProp* prop, Vec3f* entityPos, u8 fishTi
 
 void Fishing_UpdatePondProps(PlayState* play) {
     FishingProp* prop = &sPondProps[0];
-    Player* player = GET_PLAYER(play);
+    Player* player = Fishing_GetPlayer(play);
     Actor* actor;
     s16 i;
 
@@ -4466,6 +4542,15 @@ void Fishing_DrawPondProps(PlayState* play) {
     FishingProp* prop = &sPondProps[0];
     s16 i;
     s32 pad;
+
+    if (LocalMP_GetPlayerCount() > 1) {
+        // The update only knows one player's view; every viewport looks somewhere else.
+        for (i = 0; i < POND_PROP_COUNT; i++) {
+            SkinMatrix_Vec3fMtxFMultXYZW(&play->viewProjectionMtxF, &prop[i].pos, &prop[i].projectedPos, &sProjectedW);
+            prop[i].shouldDraw = (prop[i].projectedPos.z < prop[i].drawDistance) &&
+                                 (fabsf(prop[i].projectedPos.x) < (100.0f + prop[i].projectedPos.z));
+        }
+    }
 
     OPEN_DISPS(play->state.gfxCtx);
 
@@ -4579,7 +4664,7 @@ void Fishing_DrawPondProps(PlayState* play) {
 
 void Fishing_UpdateGroupFishes(PlayState* play) {
     s16 groupContactFlags = 0;
-    Player* player = GET_PLAYER(play);
+    Player* player = Fishing_GetPlayer(play);
     FishingGroupFish* fish = &sGroupFishes[0];
     f32 dy;
     f32 dx;
@@ -4776,6 +4861,14 @@ void Fishing_DrawGroupFishes(PlayState* play) {
         scale = 0.00475f;
     }
 
+    if (LocalMP_GetPlayerCount() > 1) {
+        for (i = 0; i < GROUP_FISH_COUNT; i++) {
+            SkinMatrix_Vec3fMtxFMultXYZW(&play->viewProjectionMtxF, &fish[i].pos, &fish[i].projectedPos, &sProjectedW);
+            fish[i].shouldDraw = (fish[i].projectedPos.z < 400.0f) &&
+                                 (fabsf(fish[i].projectedPos.x) < (100.0f + fish[i].projectedPos.z));
+        }
+    }
+
     OPEN_DISPS(play->state.gfxCtx);
 
     for (i = 0; i < GROUP_FISH_COUNT; i++) {
@@ -4915,6 +5008,7 @@ void Fishing_HandleOwnerDialog(Fishing* this, PlayState* play) {
                 Message_CloseTextbox(play);
 
                 play->interfaceCtx.unk_260 = 1;
+                LocalMP_SetMinigamePlayer(GET_PLAYER(play));
                 play->startPlayerFishing(play);
                 sFishingPlayingState = 1;
                 sOwnerTheftTimer = 20;
@@ -5161,6 +5255,7 @@ void Fishing_HandleOwnerDialog(Fishing* this, PlayState* play) {
                 }
                 sFishingPlayingState = 0;
                 play->interfaceCtx.unk_260 = 0;
+                LocalMP_EndMinigame();
             }
             break;
 
@@ -5221,6 +5316,7 @@ void Fishing_QuitAtDoor(Fishing* this, PlayState* play) {
                     }
                     sFishingPlayingState = 0;
                     play->interfaceCtx.unk_260 = 0;
+                    LocalMP_EndMinigame();
                 }
                 break;
             case 1:
@@ -5243,8 +5339,8 @@ void Fishing_UpdateOwner(Actor* thisx, PlayState* play2) {
     f32 subCamAtMaxVelFrac;
     f32 lureDistXZ;
     s32 pad;
-    Player* player = GET_PLAYER(play);
-    Input* input = &play->state.input[0];
+    Player* player = Fishing_GetPlayer(play);
+    Input* input = Fishing_GetInput(play);
 
     if (0) {
         // Strings existing only in rodata
@@ -5387,26 +5483,19 @@ void Fishing_UpdateOwner(Actor* thisx, PlayState* play2) {
             break;
 
         case 1: {
-            Camera* mainCam;
-
-            sSubCamId = Play_CreateSubCamera(play);
-            Play_ChangeCameraStatus(play, MAIN_CAM, CAM_STAT_WAIT);
-            Play_ChangeCameraStatus(play, sSubCamId, CAM_STAT_ACTIVE);
-            mainCam = Play_GetCamera(play, MAIN_CAM);
-            sCameraEye.x = mainCam->eye.x;
-            sCameraEye.y = mainCam->eye.y;
-            sCameraEye.z = mainCam->eye.z;
-            sCameraAt.x = mainCam->at.x;
-            sCameraAt.y = mainCam->at.y;
-            sCameraAt.z = mainCam->at.z;
+            Fishing_TakeView(play);
             sFishingPlayerCinematicState = 2;
-            Interface_ChangeAlpha(12);
+            if (sSubCamId != FISHING_OWN_VIEW) {
+                Interface_ChangeAlpha(12);
+            }
             sSubCamVelFactor = 0.0f;
             // fallthrough
         }
 
         case 2:
-            ShrinkWindow_SetVal(0x1B);
+            if (sSubCamId != FISHING_OWN_VIEW) {
+                ShrinkWindow_SetVal(0x1B);
+            }
 
             lureDist.x = sLurePos.x - player->actor.world.pos.x;
             lureDist.z = sLurePos.z - player->actor.world.pos.z;
@@ -5500,37 +5589,19 @@ void Fishing_UpdateOwner(Actor* thisx, PlayState* play2) {
             break;
 
         case 3: {
-            Camera* mainCam = Play_GetCamera(play, MAIN_CAM);
-
-            mainCam->eye = sCameraEye;
-            mainCam->eyeNext = sCameraEye;
-            mainCam->at = sCameraAt;
-            func_800C08AC(play, sSubCamId, 0);
-            func_80064534(play, &play->csCtx);
+            Fishing_ReturnView(play);
             sFishingPlayerCinematicState = 0;
-            sSubCamId = 0;
-            Environment_EnableUnderwaterLights(play, 0);
-            play->envCtx.adjFogNear = 0;
             player->unk_860 = -5;
             D_80B7E0B0 = 5;
             break;
         }
 
         case 10: { // owner tells you to return the rod.
-            Camera* mainCam;
-
-            func_80064520(play, &play->csCtx);
-            sSubCamId = Play_CreateSubCamera(play);
-            Play_ChangeCameraStatus(play, MAIN_CAM, CAM_STAT_WAIT);
-            Play_ChangeCameraStatus(play, sSubCamId, CAM_STAT_ACTIVE);
-            Player_SetCsActionWithHaltedActors(play, &this->actor, 5);
-            mainCam = Play_GetCamera(play, MAIN_CAM);
-            sCameraEye.x = mainCam->eye.x;
-            sCameraEye.y = mainCam->eye.y;
-            sCameraEye.z = mainCam->eye.z;
-            sCameraAt.x = mainCam->at.x;
-            sCameraAt.y = mainCam->at.y;
-            sCameraAt.z = mainCam->at.z;
+            Fishing_TakeView(play);
+            if (sSubCamId != FISHING_OWN_VIEW) {
+                func_80064520(play, &play->csCtx);
+            }
+            Fishing_SetPlayerCsAction(this, play, 5);
             Message_StartTextbox(play, 0x409E, NULL);
             sFishingPlayerCinematicState = 11;
             func_800A9F6C(0.0f, 150, 10, 10);
@@ -5548,37 +5619,19 @@ void Fishing_UpdateOwner(Actor* thisx, PlayState* play2) {
             // #endregion
 
             if (Message_GetState(&play->msgCtx) == TEXT_STATE_NONE) {
-                Camera* mainCam = Play_GetCamera(play, MAIN_CAM);
-
-                mainCam->eye = sCameraEye;
-                mainCam->eyeNext = sCameraEye;
-                mainCam->at = sCameraAt;
-                func_800C08AC(play, sSubCamId, 0);
-                func_80064534(play, &play->csCtx);
-                Player_SetCsActionWithHaltedActors(play, &this->actor, 7);
+                Fishing_SetPlayerCsAction(this, play, 7);
+                Fishing_ReturnView(play);
                 sFishingPlayerCinematicState = 0;
-                sSubCamId = 0;
                 sFishingCinematicTimer = 30;
-                Environment_EnableUnderwaterLights(play, 0);
-                play->envCtx.adjFogNear = 0;
             }
             break;
 
         case 20: { // found the sinking lure
-            Camera* mainCam;
-
-            func_80064520(play, &play->csCtx);
-            sSubCamId = Play_CreateSubCamera(play);
-            Play_ChangeCameraStatus(play, MAIN_CAM, CAM_STAT_WAIT);
-            Play_ChangeCameraStatus(play, sSubCamId, CAM_STAT_ACTIVE);
-            Player_SetCsActionWithHaltedActors(play, &this->actor, 5);
-            mainCam = Play_GetCamera(play, MAIN_CAM);
-            sCameraEye.x = mainCam->eye.x;
-            sCameraEye.y = mainCam->eye.y;
-            sCameraEye.z = mainCam->eye.z;
-            sCameraAt.x = mainCam->at.x;
-            sCameraAt.y = mainCam->at.y;
-            sCameraAt.z = mainCam->at.z;
+            Fishing_TakeView(play);
+            if (sSubCamId != FISHING_OWN_VIEW) {
+                func_80064520(play, &play->csCtx);
+            }
+            Fishing_SetPlayerCsAction(this, play, 5);
             Message_StartTextbox(play, 0x409A, NULL);
             sFishingPlayerCinematicState = 21;
             sCatchCamX = 45.0f;
@@ -5590,7 +5643,7 @@ void Fishing_UpdateOwner(Actor* thisx, PlayState* play2) {
             if ((sFishingCinematicTimer == 0) && Message_ShouldAdvance(play)) {
                 sFishingPlayerCinematicState = 22;
                 sFishingCinematicTimer = 40;
-                Player_SetCsActionWithHaltedActors(play, &this->actor, 0x1C);
+                Fishing_SetPlayerCsAction(this, play, 0x1C);
                 sSinkingLureHeldY = 0.0f;
             }
             break;
@@ -5646,28 +5699,19 @@ void Fishing_UpdateOwner(Actor* thisx, PlayState* play2) {
                 if ((Message_GetState(&play->msgCtx) == TEXT_STATE_CHOICE) ||
                     (Message_GetState(&play->msgCtx) == TEXT_STATE_NONE)) {
                     if (Message_ShouldAdvance(play)) {
-                        Camera* mainCam = Play_GetCamera(play, MAIN_CAM);
-
                         Message_CloseTextbox(play);
                         if (play->msgCtx.choiceIndex == 0) {
                             sLureEquipped = FS_LURE_SINKING;
                             sPondOwnerTextIdIndex = 0;
                         }
 
-                        mainCam->eye = sCameraEye;
-                        mainCam->eyeNext = sCameraEye;
-                        mainCam->at = sCameraAt;
-                        func_800C08AC(play, sSubCamId, 0);
-                        func_80064534(play, &play->csCtx);
-                        Player_SetCsActionWithHaltedActors(play, &this->actor, 7);
+                        Fishing_SetPlayerCsAction(this, play, 7);
+                        Fishing_ReturnView(play);
                         sFishingPlayerCinematicState = 0;
-                        sSubCamId = 0;
                         player->unk_860 = -5;
                         D_80B7E0B0 = 5;
                         sSinkingLureFound = false;
                         sFishingMusicDelay = 20;
-                        Environment_EnableUnderwaterLights(play, 0);
-                        play->envCtx.adjFogNear = 0;
                     }
                 }
             }
@@ -5677,7 +5721,10 @@ void Fishing_UpdateOwner(Actor* thisx, PlayState* play2) {
             break;
     }
 
-    if (sSubCamId != 0) {
+    if (sSubCamId == FISHING_OWN_VIEW) {
+        LocalMP_HoldPlayerView(play, player, &sCameraAt, &sCameraEye);
+        Math_ApproachF(&sSubCamVelFactor, 1.0f, 1.0f, 0.02f);
+    } else if (sSubCamId != 0) {
         Play_CameraSetAtEye(play, sSubCamId, &sCameraAt, &sCameraEye);
         Math_ApproachF(&sSubCamVelFactor, 1.0f, 1.0f, 0.02f);
 
@@ -5881,7 +5928,12 @@ static void* sFishingOwnerEyeTexs[] = {
 void Fishing_DrawOwner(Actor* thisx, PlayState* play) {
     s32 pad;
     Fishing* this = (Fishing*)thisx;
-    Input* input = &play->state.input[0];
+    Input* input = Fishing_GetInput(play);
+
+    static u32 sLastDrawnFrame = 0;
+
+    sIsDrawStep = (play->gameplayFrames != sLastDrawnFrame) || (LocalMP_GetPlayerCount() <= 1);
+    sLastDrawnFrame = play->gameplayFrames;
 
     OPEN_DISPS(play->state.gfxCtx);
 
@@ -5901,7 +5953,7 @@ void Fishing_DrawOwner(Actor* thisx, PlayState* play) {
     Fishing_DrawGroupFishes(play);
     Fishing_DrawStreamSplash(play);
 
-    if (sFishingMusicDelay != 0) {
+    if (sIsDrawStep && (sFishingMusicDelay != 0)) {
         sFishingMusicDelay--;
 
         if (sFishingMusicDelay == 0) {
@@ -5921,12 +5973,16 @@ void Fishing_DrawOwner(Actor* thisx, PlayState* play) {
 
     if ((sFishingPlayingState != 0) && sIsRodVisible) {
         Fishing_DrawRod(play);
-        Fishing_UpdateLinePos(sReelLinePos);
-        Fishing_UpdateLine(play, &sRodTipPos, sReelLinePos, sReelLineRot, sReelLineUnk);
+        if (sIsDrawStep) {
+            Fishing_UpdateLinePos(sReelLinePos);
+            Fishing_UpdateLine(play, &sRodTipPos, sReelLinePos, sReelLineRot, sReelLineUnk);
+        }
         Fishing_DrawLureAndLine(play, sReelLinePos, sReelLineRot);
 
-        sStickAdjXPrev = input->rel.stick_x;
-        sStickAdjYPrev = input->rel.stick_y;
+        if (sIsDrawStep) {
+            sStickAdjXPrev = input->rel.stick_x;
+            sStickAdjYPrev = input->rel.stick_y;
+        }
     }
 
     sIsRodVisible = true;

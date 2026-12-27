@@ -455,6 +455,9 @@ void RandomizerOnItemReceiveHandler(GetItemEntry receivedItemEntry) {
             gSaveContext.healthCapacity += FULL_HEART_HEALTH;
             gSaveContext.health += FULL_HEART_HEALTH;
         }
+        if (gPlayState != nullptr) {
+            LocalMP_RestoreOtherPlayers(gPlayState, false);
+        }
     }
 
     if (loc->GetRandomizerCheck() == RC_SPIRIT_TEMPLE_SILVER_GAUNTLETS_CHEST &&
@@ -2463,6 +2466,7 @@ void RandomizerOnGameFrameUpdateHandler() {
 
     if (Flags_GetRandomizerInf(RAND_INF_HAS_INFINITE_MAGIC_METER)) {
         gSaveContext.magic = static_cast<int8_t>(gSaveContext.magicCapacity);
+        Magic_RefillOtherPlayers();
     }
 
     if (Flags_GetRandomizerInf(RAND_INF_HAS_INFINITE_BOMBCHUS)) {

@@ -367,11 +367,29 @@ void func_8086D9F8(BgBdanSwitch* this) {
     this->unk_1D8 = 6;
 }
 
+// Any player on the switch can be the one carrying Ruto, not just the closest one.
+static s32 BgBdanSwitch_IsRutoCarriedOnTop(BgBdanSwitch* this, PlayState* play) {
+    Actor* actor;
+
+    for (actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; actor != NULL; actor = actor->next) {
+        if ((actor->id == ACTOR_PLAYER) && (actor->update != NULL)) {
+            Actor* heldActor = ((Player*)actor)->heldActor;
+
+            if ((heldActor != NULL) && (heldActor->id == ACTOR_EN_RU1) &&
+                ((LocalMP_GetPlayerCount() <= 1) ||
+                 ((actor->bgCheckFlags & 1) && (actor->floorBgId == this->dyna.bgId)))) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
 void func_8086DA1C(BgBdanSwitch* this, PlayState* play) {
-    Actor* heldActor = GET_PLAYER(play)->heldActor;
 
     if (DynaPolyActor_IsPlayerOnTop(&this->dyna)) {
-        if (heldActor != NULL && heldActor->id == ACTOR_EN_RU1) {
+        if (BgBdanSwitch_IsRutoCarriedOnTop(this, play)) {
             if (this->unk_1D8 <= 0) {
                 func_8086D944(this);
                 func_8086D4B4(this, play);

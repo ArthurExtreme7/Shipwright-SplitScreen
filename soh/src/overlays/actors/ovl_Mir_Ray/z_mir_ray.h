@@ -32,6 +32,7 @@ typedef struct MirRay {
     /* 0x016C */ ColliderJntSphElement colliderSphItem;
     /* 0x01AC */ ColliderQuad shieldRay;
     /* 0x022C */ f32 reflectIntensity; // Reflection occurs if it is positive, brightness depends on it
+                                       // (of the player whose shield is being worked on)
     /* 0x0230 */ Vec3f shieldCorners[6];
     /* 0x0278 */ f32 reflectRange;
     /* 0x027C */ Vec3f sourcePt;
@@ -42,6 +43,8 @@ typedef struct MirRay {
     /* 0x029C */ LightNode* lightNode;
     /* 0x02A0 */ LightInfo lightInfo;
     /* 0x02AE */ u8 unLit; // Conditioned on. set in Cobra?
+    f32 playerReflectIntensity[4]; // Local multiplayer: everybody's shield reflects on its own
+    ColliderQuad extraShieldRays[3]; // shieldRay is player 1's
 } MirRay; // size = 0x02B0
 
 #endif

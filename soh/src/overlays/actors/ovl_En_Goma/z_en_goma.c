@@ -659,7 +659,7 @@ void EnGoma_UpdateHit(EnGoma* this, PlayState* play) {
                         swordDamage = 1;
                     }
 
-                    this->actor.colChkInfo.health -= swordDamage;
+                    this->actor.colChkInfo.health -= Actor_ScaleDamage(&this->actor, swordDamage);
                     EnGoma_SetupHurt(this, play);
                     Actor_SetColorFilter(&this->actor, 0x4000, 255, 0, 5);
                     this->hurtTimer = 13;

@@ -431,11 +431,29 @@ void BossMo_SetupTentacle(BossMo* this, PlayState* play) {
     this->timers[0] = 50 + (s16)Rand_ZeroFloat(20.0f);
 }
 
+// Whom the tentacle with the running cutscene caught. It keeps watching them after they got free.
+static s32 sMorphaVictimPort = 1;
+
+static Player* BossMo_GetTentaclePlayer(BossMo* this, PlayState* play) {
+    Player* victim = (this->csCamera != 0) ? LocalMP_FindPlayerByPort(play, sMorphaVictimPort) : NULL;
+
+    return (victim != NULL) ? victim : GET_PLAYER(play);
+}
+
+// Lets go of a player. Somebody who got knocked out in its grip is lying down already and must not be touched.
+static void BossMo_ReleasePlayer(Player* player) {
+    if (player->stateFlags2 & PLAYER_STATE2_GRABBED_BY_ENEMY) {
+        player->av2.actionVar2 = 0x65;
+    }
+    player->actor.parent = NULL;
+    player->csAction = 0;
+}
+
 void BossMo_Tentacle(BossMo* this, PlayState* play) {
     s16 tentXrot;
     s16 sp1B4 = 0;
     s32 buttons;
-    Player* player = GET_PLAYER(play);
+    Player* player = BossMo_GetTentaclePlayer(this, play);
     s16 indS0;
     s16 indS1;
     Camera* camera1;
@@ -755,6 +773,7 @@ void BossMo_Tentacle(BossMo* this, PlayState* play) {
                 if ((this->timers[0] >= 5) && (this->linkHitTimer != 0) && (player->actor.parent == NULL)) {
                     if (play->grabPlayer(play, player)) {
                         player->actor.parent = &this->actor;
+                        sMorphaVictimPort = player->controllerPort;
                         this->work[MO_TENT_ACTION_STATE] = MO_TENT_GRAB;
                         Sfx_PlaySfxAtPos(&this->tentTipPos, NA_SE_EN_MOFER_CATCH);
                         Audio_PlaySoundGeneral(NA_SE_VO_LI_DAMAGE_S, &player->actor.projectedPos, 4,
@@ -783,7 +802,9 @@ void BossMo_Tentacle(BossMo* this, PlayState* play) {
                 }
             }
             if (this->work[MO_TENT_ACTION_STATE] == MO_TENT_GRAB) {
-                player->av2.actionVar2 = 0xA;
+                if (player->stateFlags2 & PLAYER_STATE2_GRABBED_BY_ENEMY) {
+                    player->av2.actionVar2 = 0xA;
+                }
                 player->actor.speedXZ = player->actor.velocity.y = 0;
                 Math_ApproachF(&player->actor.world.pos.x, this->grabPosRot.pos.x, 0.5f, 20.0f);
                 Math_ApproachF(&player->actor.world.pos.y, this->grabPosRot.pos.y, 0.5f, 20.0f);
@@ -821,11 +842,11 @@ void BossMo_Tentacle(BossMo* this, PlayState* play) {
                 Interface_ChangeAlpha(0xB);
             }
             if ((this->timers[0] % 8) == 0) {
-                play->damagePlayer(play, GET_PLAYER(play), -1);
+                play->damagePlayer(play, player, -1);
             }
             Math_ApproachF(&this->waterLevelMod, -5.0f, 0.1f, 0.4f);
             sp1B4 = this->tentRot[15].x;
-            buttons = play->state.input[0].press.button;
+            buttons = LocalMP_GetPlayerInput(play, player)->press.button;
             if (CHECK_BTN_ALL(buttons, BTN_A) || CHECK_BTN_ALL(buttons, BTN_B)) {
                 this->mashCounter++;
             }
@@ -841,7 +862,9 @@ void BossMo_Tentacle(BossMo* this, PlayState* play) {
                     Math_ApproachS(&this->tentRot[indS1].z, tempf2, 1.0f / this->tentMaxAngle, this->tentSpeed);
                 }
             }
-            player->av2.actionVar2 = 0xA;
+            if (player->stateFlags2 & PLAYER_STATE2_GRABBED_BY_ENEMY) {
+                player->av2.actionVar2 = 0xA;
+            }
             player->actor.world.pos.x = this->grabPosRot.pos.x;
             player->actor.world.pos.y = this->grabPosRot.pos.y;
             player->actor.world.pos.z = this->grabPosRot.pos.z;
@@ -860,9 +883,7 @@ void BossMo_Tentacle(BossMo* this, PlayState* play) {
                     this->work[MO_TENT_ACTION_STATE] = MO_TENT_RETREAT;
                     this->work[MO_TENT_INVINC_TIMER] = 50;
                     if (&this->actor == player->actor.parent) {
-                        player->av2.actionVar2 = 0x65;
-                        player->actor.parent = NULL;
-                        player->csAction = 0;
+                        BossMo_ReleasePlayer(player);
                         if (this->timers[0] == 0) {
                             func_8002F6D4(play, &this->actor, 20.0f, this->actor.shape.rot.y + 0x8000, 10.0f, 0);
                         }
@@ -890,9 +911,7 @@ void BossMo_Tentacle(BossMo* this, PlayState* play) {
         case MO_TENT_CUT:
             Sfx_PlaySfxAtPos(&this->tentTipPos, NA_SE_EV_WATER_WALL - SFX_FLAG);
             if (&this->actor == player->actor.parent) {
-                player->av2.actionVar2 = 0x65;
-                player->actor.parent = NULL;
-                player->csAction = 0;
+                BossMo_ReleasePlayer(player);
             }
             Math_ApproachF(&this->tentRippleSize, 0.15f, 0.5f, 0.01);
             if (this->meltIndex < 41) {
@@ -1796,7 +1815,7 @@ void BossMo_CoreCollisionCheck(BossMo* this, PlayState* play) {
                 this->actor.world.rot.y = this->actor.yawTowardsPlayer + 0x8000;
                 this->work[MO_CORE_DMG_FLASH_TIMER] = 15;
                 Audio_PlayActorSound2(&this->actor, NA_SE_EN_MOFER_CORE_DAMAGE);
-                this->actor.colChkInfo.health -= damage;
+                this->actor.colChkInfo.health -= Actor_ScaleDamage(&this->actor, damage);
                 this->hitCount++;
                 if ((s8)this->actor.colChkInfo.health <= 0) {
                     if (((sMorphaTent1->csCamera == 0) && (sMorphaTent2 == NULL)) ||
@@ -1812,9 +1831,7 @@ void BossMo_CoreCollisionCheck(BossMo* this, PlayState* play) {
                             sMorphaTent2->tent2KillTimer = 1;
                         }
                         if (player->actor.parent != NULL) {
-                            player->av2.actionVar2 = 0x65;
-                            player->actor.parent = NULL;
-                            player->csAction = 0;
+                            BossMo_ReleasePlayer(player);
                         }
                     } else {
                         this->actor.colChkInfo.health = 1;
@@ -1831,9 +1848,7 @@ void BossMo_CoreCollisionCheck(BossMo* this, PlayState* play) {
                     sMorphaTent1->timers[0] = 40;
                     sMorphaTent1->actor.flags &= ~ACTOR_FLAG_ATTENTION_ENABLED;
                     if (player->actor.parent == &sMorphaTent1->actor) {
-                        player->av2.actionVar2 = 0x65;
-                        player->actor.parent = NULL;
-                        player->csAction = 0;
+                        BossMo_ReleasePlayer(player);
                     }
                 }
                 this->work[MO_TENT_ACTION_STATE] = MO_CORE_STUNNED;

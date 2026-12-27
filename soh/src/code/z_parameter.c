@@ -45,6 +45,7 @@ extern MessageTableEntry* sJpnMessageEntryTablePtr;
 #define LOCAL_MP_SPLITSCREEN_VERTICAL_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.SplitScreenVertical")
 #define LOCAL_MP_ORIGINAL_ITEMS_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.OriginalItemSystem")
 #define LOCAL_MP_RADIAL_QUICK_ITEM_MENU_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.RadialQuickItemMenu")
+#define LOCAL_MP_RADIAL_QUICK_ITEM_MENU_HOLD_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.RadialQuickItemMenuHold")
 #define LOCAL_MP_RADIAL_QUICK_ITEM_MENU_RIGHT_STICK_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.RadialQuickItemMenuRightStick")
 #define LOCAL_MP_INDEPENDENT_SLOT_USAGE_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.IndependentSlotUsage")
 #define LOCAL_MP_SECOND_ITEM_SLOT_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.SecondItemSlot")
@@ -255,6 +256,7 @@ typedef struct {
     u8 selectedIndex;
     u8 items[24];
     s16 inventorySlots[24];
+    u32 lastFrame;
 } LocalMPRadialQuickMenuState;
 
 static LocalMPRadialQuickMenuState sRadialQuickMenuStates[4];
@@ -312,6 +314,8 @@ static s16 sExtraItemBases[] = {
 
 static s16 sEnvHazard = PLAYER_ENV_HAZARD_NONE;
 static s16 sEnvHazardActive = false;
+// Seconds each player can still stand the heat or stay under water, or -1 for whoever doesn't have to.
+static s16 sEnvHazardSeconds[4] = { -1, -1, -1, -1 };
 
 static Gfx sSetupDL_80125A60[] = {
     gsDPPipeSync(),
@@ -1610,7 +1614,7 @@ void Rando_Inventory_SwapAgeEquipment(void) {
                 gSaveContext.equips.buttonItems[1] = gSaveContext.equips.cButtonSlots[0] = ITEM_NONE;
             }
 
-            gSaveContext.equips.buttonItems[2] = ITEM_BOMB;
+            gSaveContext.equips.buttonItems[2] = gSaveContext.inventory.items[SLOT_BOMB]; // none if they have none
             gSaveContext.equips.buttonItems[3] = gSaveContext.inventory.items[SLOT_OCARINA];
             gSaveContext.equips.cButtonSlots[1] = SLOT_BOMB;
             gSaveContext.equips.cButtonSlots[2] = SLOT_OCARINA;
@@ -1770,7 +1774,7 @@ void Inventory_SwapAgeEquipment(void) {
                 gSaveContext.equips.buttonItems[1] = gSaveContext.equips.cButtonSlots[0] = ITEM_NONE;
             }
 
-            gSaveContext.equips.buttonItems[2] = ITEM_BOMB;
+            gSaveContext.equips.buttonItems[2] = gSaveContext.inventory.items[SLOT_BOMB]; // none if they have none
             gSaveContext.equips.buttonItems[3] = gSaveContext.inventory.items[SLOT_OCARINA];
             gSaveContext.equips.cButtonSlots[1] = SLOT_BOMB;
             gSaveContext.equips.cButtonSlots[2] = SLOT_OCARINA;
@@ -1876,24 +1880,11 @@ void func_800849EC(PlayState* play) {
 }
 
 static s16 Interface_GetLocalMultiplayerPlayerCount(void) {
-    s16 playerCount;
-
-    if (CVarGetInteger(LOCAL_MP_DISABLED_CVAR, 0)) {
-        return 1;
-    }
-
-    playerCount = CVarGetInteger(LOCAL_MP_PLAYER_COUNT_CVAR, 2);
-    if (playerCount < 1) {
-        playerCount = 1;
-    } else if (playerCount > 4) {
-        playerCount = 4;
-    }
-
-    return playerCount;
+    return LocalMP_GetPlayerCount();
 }
 
 static s32 Interface_IsSplitScreenEnabled(void) {
-    return !CVarGetInteger(LOCAL_MP_DISABLED_CVAR, 0) && CVarGetInteger(LOCAL_MP_SPLITSCREEN_CVAR, 1);
+    return !CVarGetInteger(LOCAL_MP_DISABLED_CVAR, 0) && LocalMP_IsHudSplit();
 }
 
 static void Interface_GetSplitViewportTopLeft(s16 playerCount, s16 playerIndex, s16* leftX, s16* topY) {
@@ -1903,7 +1894,7 @@ static void Interface_GetSplitViewportTopLeft(s16 playerCount, s16 playerIndex, 
     *leftX = 0;
     *topY = 0;
 
-    if (playerCount <= 1) {
+    if ((playerCount <= 1) || (LocalMP_GetSoloPort() != 0)) {
         return;
     }
 
@@ -1939,7 +1930,7 @@ static void Interface_GetSplitViewportBounds(s16 playerCount, s16 playerIndex, V
     viewport->leftX = 0;
     viewport->rightX = SCREEN_WIDTH;
 
-    if (playerCount <= 1) {
+    if ((playerCount <= 1) || (LocalMP_GetSoloPort() != 0)) {
         return;
     }
 
@@ -1999,7 +1990,7 @@ static s32 Interface_IsSecondQuickItemSlotSideBySideEnabled(void) {
 
 static s32 Interface_IsRadialQuickItemMenuEnabled(void) {
     return Interface_IsOriginalMultiplayerItemModeEnabled() &&
-           CVarGetInteger(LOCAL_MP_RADIAL_QUICK_ITEM_MENU_CVAR, 0);
+           CVarGetInteger(LOCAL_MP_RADIAL_QUICK_ITEM_MENU_CVAR, 1);
 }
 
 static s32 Interface_CanCycleToItem(u8 item) {
@@ -2031,36 +2022,6 @@ static s32 Interface_CanCycleToItem(u8 item) {
 
         default:
             return true;
-    }
-}
-
-static s32 Interface_IsMultiplayerQuickMenuItemBlocked(u8 item) {
-    switch (item) {
-        case ITEM_OCARINA_FAIRY:
-        case ITEM_OCARINA_TIME:
-        case ITEM_BEAN:
-        case ITEM_LENS:
-        case ITEM_DINS_FIRE:
-        case ITEM_NAYRUS_LOVE:
-        case ITEM_FARORES_WIND:
-        case ITEM_WEIRD_EGG:
-        case ITEM_CHICKEN:
-        case ITEM_LETTER_ZELDA:
-        case ITEM_POCKET_EGG:
-        case ITEM_POCKET_CUCCO:
-        case ITEM_COJIRO:
-        case ITEM_ODD_MUSHROOM:
-        case ITEM_ODD_POTION:
-        case ITEM_SAW:
-        case ITEM_SWORD_BROKEN:
-        case ITEM_PRESCRIPTION:
-        case ITEM_FROG:
-        case ITEM_EYEDROPS:
-        case ITEM_CLAIM_CHECK:
-            return true;
-
-        default:
-            return false;
     }
 }
 
@@ -2143,10 +2104,6 @@ static void Interface_BuildRadialQuickMenuItemsForPort(PlayState* play, u8 contr
         }
 
         if (!Interface_CanCycleToItem(item)) {
-            continue;
-        }
-
-        if ((controllerPort > 1) && Interface_IsMultiplayerQuickMenuItemBlocked(item)) {
             continue;
         }
 
@@ -2241,66 +2198,102 @@ static void Interface_UpdateRadialQuickMenuSelectionForPort(PlayState* play, u8 
     }
 }
 
+static void Interface_EquipRadialQuickMenuSelection(PlayState* play, u8 port, LocalMPRadialQuickMenuState* state) {
+    u8 selectedItem;
+    s16 selectedInventorySlot;
+
+    if ((state->itemCount == 0) || (state->selectedIndex >= state->itemCount)) {
+        return;
+    }
+    selectedItem = state->items[state->selectedIndex];
+    selectedInventorySlot = state->inventorySlots[state->selectedIndex];
+    if ((selectedItem != Interface_GetQuickItemForPortAndSlot(port, state->slotIndex)) ||
+        (selectedInventorySlot != Interface_GetQuickItemInventorySlotForPortAndSlot(port, state->slotIndex))) {
+        Interface_SetQuickItemForPortAndSlot(play, port, state->slotIndex, selectedItem, selectedInventorySlot);
+        Audio_PlaySoundGeneral(NA_SE_SY_DECIDE, &gSfxDefaultPos, 4, &gSfxDefaultFreqAndVolScale,
+                               &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
+    }
+}
+
+static s32 Interface_IsRadialQuickMenuHoldMode(void) {
+    return CVarGetInteger(LOCAL_MP_RADIAL_QUICK_ITEM_MENU_HOLD_CVAR, 0);
+}
+
+/** Whether a player's buttons and left stick work the item wheel right now instead of the player. */
+s32 Interface_IsRadialQuickMenuHoldingPlayer(PlayState* play, s32 controllerPort) {
+    LocalMPRadialQuickMenuState* state;
+
+    if ((controllerPort < 1) || (controllerPort > ARRAY_COUNT(sRadialQuickMenuStates))) {
+        return false;
+    }
+    state = &sRadialQuickMenuStates[controllerPort - 1];
+    // The frame check keeps nobody stuck while the HUD is not drawn at all.
+    return state->active && !CVarGetInteger(LOCAL_MP_RADIAL_QUICK_ITEM_MENU_RIGHT_STICK_CVAR, 0) &&
+           ((u32)(play->state.frames - state->lastFrame) <= 2);
+}
+
 static void Interface_UpdateRadialQuickMenu(PlayState* play) {
-    s32 playerCount;
+    s32 playerCount = Interface_GetLocalMultiplayerPlayerCount();
+    s32 holdMode = Interface_IsRadialQuickMenuHoldMode();
     s32 port;
 
-    if (!Interface_IsRadialQuickItemMenuEnabled()) {
-        Interface_ClearAllRadialQuickMenuStates();
-        return;
-    }
-
-    playerCount = Interface_GetLocalMultiplayerPlayerCount();
-    if (playerCount <= 1) {
-        Interface_ClearAllRadialQuickMenuStates();
-        return;
-    }
-
-    if (Player_InCsMode(play) || (play->pauseCtx.state != 0) || (play->transitionTrigger != TRANS_TRIGGER_OFF)) {
+    if (!Interface_IsRadialQuickItemMenuEnabled() || (playerCount <= 1) || Player_InCsMode(play) ||
+        (play->pauseCtx.state != 0) || (play->transitionTrigger != TRANS_TRIGGER_OFF)) {
         Interface_ClearAllRadialQuickMenuStates();
         return;
     }
 
     for (port = 1; port <= ARRAY_COUNT(sRadialQuickMenuStates); port++) {
         LocalMPRadialQuickMenuState* state = &sRadialQuickMenuStates[port - 1];
+        Player* player = Interface_FindPlayerByPort(play, port);
         Input* input;
-        s32 holdActive;
-        s32 holdReleased;
+        s32 toggled;
+        s32 wantsOpen;
         u8 slotIndex;
 
-        if ((port > playerCount) || !Interface_CanUseRadialQuickMenuForPort(play, port)) {
+        // Whoever is hurt or busy with something else needs their stick back.
+        if ((port > playerCount) || (player == NULL) || !Interface_CanUseRadialQuickMenuForPort(play, port) ||
+            (player->stateFlags1 &
+             (PLAYER_STATE1_DEAD | PLAYER_STATE1_DAMAGED | PLAYER_STATE1_TALKING | PLAYER_STATE1_GETTING_ITEM |
+              PLAYER_STATE1_IN_ITEM_CS | PLAYER_STATE1_LOADING | PLAYER_STATE1_IN_CUTSCENE)) ||
+            (state->active && ((u32)(play->state.frames - state->lastFrame) > 2))) {
             Interface_ClearRadialQuickMenuState(state);
             continue;
         }
 
         input = &play->state.input[port - 1];
-        holdActive = CHECK_BTN_ANY(input->cur.button, BTN_DLEFT | BTN_DRIGHT);
-        holdReleased = CHECK_BTN_ANY(input->rel.button, BTN_DLEFT | BTN_DRIGHT);
         slotIndex = Interface_GetQuickItemSelectedSlotForPort(port);
+        toggled = CHECK_BTN_ANY(input->press.button, BTN_DLEFT | BTN_DRIGHT);
 
-        if (holdActive) {
-            if (!state->active || (state->slotIndex != Interface_NormalizeQuickItemSlotIndex(slotIndex))) {
-                Interface_BuildRadialQuickMenuItemsForPort(play, port, slotIndex, state);
-                state->active = true;
-            }
-
-            Interface_UpdateRadialQuickMenuSelectionForPort(play, port, state);
-        } else if (state->active) {
-            if ((state->itemCount > 0) && (state->selectedIndex < state->itemCount) &&
-                (holdReleased || !holdActive)) {
-                u8 selectedItem = state->items[state->selectedIndex];
-                s16 selectedInventorySlot = state->inventorySlots[state->selectedIndex];
-                u8 currentItem = Interface_GetQuickItemForPortAndSlot(port, state->slotIndex);
-                s16 currentInventorySlot = Interface_GetQuickItemInventorySlotForPortAndSlot(port, state->slotIndex);
-
-                if ((selectedItem != currentItem) || (selectedInventorySlot != currentInventorySlot)) {
-                    Interface_SetQuickItemForPortAndSlot(play, port, state->slotIndex, selectedItem,
-                                                         selectedInventorySlot);
-                    Audio_PlaySoundGeneral(NA_SE_SY_DECIDE, &gSfxDefaultPos, 4, &gSfxDefaultFreqAndVolScale,
-                                           &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
+        if (holdMode) {
+            wantsOpen = CHECK_BTN_ANY(input->cur.button, BTN_DLEFT | BTN_DRIGHT);
+        } else {
+            wantsOpen = state->active ? !toggled : toggled;
+            if (state->active && Interface_IsRadialQuickMenuHoldingPlayer(play, port)) {
+                if (CHECK_BTN_ALL(input->press.button, BTN_B)) {
+                    // Never mind, keep the old item.
+                    Interface_ClearRadialQuickMenuState(state);
+                    continue;
+                }
+                if (CHECK_BTN_ALL(input->press.button, BTN_A)) {
+                    wantsOpen = false;
                 }
             }
+        }
 
+        if (wantsOpen) {
+            if (!state->active || (state->slotIndex != Interface_NormalizeQuickItemSlotIndex(slotIndex))) {
+                Interface_BuildRadialQuickMenuItemsForPort(play, port, slotIndex, state);
+                if (state->itemCount == 0) {
+                    Interface_ClearRadialQuickMenuState(state);
+                    continue;
+                }
+                state->active = true;
+            }
+            state->lastFrame = play->state.frames;
+            Interface_UpdateRadialQuickMenuSelectionForPort(play, port, state);
+        } else if (state->active) {
+            Interface_EquipRadialQuickMenuSelection(play, port, state);
             Interface_ClearRadialQuickMenuState(state);
         }
     }
@@ -2421,6 +2414,17 @@ u8 Interface_GetQuickItemForPortAndSlot(u8 controllerPort, s16 slotIndex) {
 
     slotIndex = Interface_NormalizeQuickItemSlotIndex(slotIndex);
 
+    // The bow with a magic arrow lies in the slot of the plain bow.
+    if ((slotIndex == 1) && (sQuickItemSlot2InventorySlot[portIndex] == SLOT_BOW) &&
+        (sQuickItemSlot2[portIndex] >= ITEM_BOW_ARROW_FIRE) && (sQuickItemSlot2[portIndex] <= ITEM_BOW_ARROW_LIGHT)) {
+        return sQuickItemSlot2[portIndex];
+    }
+    if ((slotIndex == 0) && (controllerPort == 4) && Interface_IsOriginalMultiplayerItemModeEnabled() &&
+        (sP4QuickItemSlot == SLOT_BOW) && (sP4QuickItem >= ITEM_BOW_ARROW_FIRE) &&
+        (sP4QuickItem <= ITEM_BOW_ARROW_LIGHT)) {
+        return sP4QuickItem;
+    }
+
     if (slotIndex == 1) {
         inventorySlot = sQuickItemSlot2InventorySlot[portIndex];
 
@@ -2508,6 +2512,44 @@ void Interface_ResetExtraItemData(void) {
     Interface_ClearAllRadialQuickMenuStates();
 
     Magic_ResetExtraData();
+}
+
+/** Collects what players 2-4 own that isn't part of the save context, for the save file. */
+void Interface_StoreExtraSaveData(LocalMPSaveData* data) {
+    s32 i;
+
+    for (i = 0; i < 2; i++) {
+        data->magicLevel[i] = (i == 0) ? sP3MagicLevel : sP4MagicLevel;
+        data->magic[i] = (i == 0) ? sP3Magic : sP4Magic;
+        data->isMagicAcquired[i] = (i == 0) ? sP3IsMagicAcquired : sP4IsMagicAcquired;
+        data->isDoubleMagicAcquired[i] = (i == 0) ? sP3IsDoubleMagicAcquired : sP4IsDoubleMagicAcquired;
+    }
+    data->p4QuickItem = sP4QuickItem;
+    data->p4QuickItemSlot = sP4QuickItemSlot;
+    for (i = 0; i < ARRAY_COUNT(sQuickItemSlot2); i++) {
+        data->secondSlotItem[i] = sQuickItemSlot2[i];
+        data->secondSlotInventorySlot[i] = sQuickItemSlot2InventorySlot[i];
+    }
+}
+
+/** The opposite, after `Interface_ResetExtraItemData`. */
+void Interface_RestoreExtraSaveData(const LocalMPSaveData* data) {
+    s32 i;
+
+    sP3MagicLevel = data->magicLevel[0];
+    sP3Magic = data->magic[0];
+    sP3IsMagicAcquired = data->isMagicAcquired[0];
+    sP3IsDoubleMagicAcquired = data->isDoubleMagicAcquired[0];
+    sP4MagicLevel = data->magicLevel[1];
+    sP4Magic = data->magic[1];
+    sP4IsMagicAcquired = data->isMagicAcquired[1];
+    sP4IsDoubleMagicAcquired = data->isDoubleMagicAcquired[1];
+    sP4QuickItem = data->p4QuickItem;
+    sP4QuickItemSlot = data->p4QuickItemSlot;
+    for (i = 0; i < ARRAY_COUNT(sQuickItemSlot2); i++) {
+        sQuickItemSlot2[i] = data->secondSlotItem[i];
+        sQuickItemSlot2InventorySlot[i] = data->secondSlotInventorySlot[i];
+    }
 }
 
 static void Interface_SetQuickItemForPortAndSlotInternal(PlayState* play, u8 controllerPort, s16 slotIndex, u8 item,
@@ -3845,6 +3887,22 @@ static void Health_GetTargetValuesForPlayer(Player* player, s16** health, s16** 
     }
 }
 
+s16* Health_GetPtrForPlayer(Player* player) {
+    s16* health;
+    s16* healthCapacity;
+
+    Health_GetTargetValuesForPlayer(player, &health, &healthCapacity);
+    return health;
+}
+
+s16 Health_GetCapacityForPlayer(Player* player) {
+    s16* health;
+    s16* healthCapacity;
+
+    Health_GetTargetValuesForPlayer(player, &health, &healthCapacity);
+    return *healthCapacity;
+}
+
 s32 Health_ChangeBy(PlayState* play, s16 healthChange, Player* player) {
     u16 heartCount;
     u16 healthLevel;
@@ -4221,7 +4279,56 @@ void Magic_InitForPort(u8 controllerPort) {
     }
 }
 
+// How long the Nayru's Love of players 2-4 has been up. Player 1's is in the save context.
+static s16 sExtraNayrusLoveTimers[3];
+
+s16* Magic_GetNayrusLoveTimer(s32 controllerPort) {
+    if (Magic_IsSecondaryPort(controllerPort)) {
+        return &sExtraNayrusLoveTimers[controllerPort - 2];
+    }
+    return &gSaveContext.nayrusLoveTimer;
+}
+
+void Magic_EndAllNayrusLove(s16 timer) {
+    s32 i;
+
+    gSaveContext.nayrusLoveTimer = timer;
+    for (i = 0; i < ARRAY_COUNT(sExtraNayrusLoveTimers); i++) {
+        if (sExtraNayrusLoveTimers[i] != 0) {
+            sExtraNayrusLoveTimers[i] = timer;
+        }
+    }
+}
+
+/**
+ * Playing a song takes the Nayru's Love off everybody; bring back each one that had time left.
+ */
+void Magic_RestoreNayrusLoveAfterSong(PlayState* play) {
+    Actor* actor;
+
+    for (actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; actor != NULL; actor = actor->next) {
+        Player* player = (Player*)actor;
+
+        if ((actor->id == ACTOR_PLAYER) &&
+            (*Magic_GetNayrusLoveTimer(player->isSecondPlayer ? player->controllerPort : 1) != 0)) {
+            Magic_ResetForPlayer(play, player);
+            player->stateFlags3 |= PLAYER_STATE3_RESTORE_NAYRUS_LOVE;
+        }
+    }
+}
+
+// Keeps the magic of players 2-4 full, like the infinite magic cheat and upgrade do for player 1.
+void Magic_RefillOtherPlayers(void) {
+    u8 port;
+
+    for (port = 2; port <= 4; port++) {
+        *Magic_GetAmountPtrForPort(port) = *Magic_GetLevelPtrForPort(port) * MAGIC_NORMAL_METER;
+    }
+}
+
 void Magic_ResetExtraData(void) {
+    sExtraNayrusLoveTimers[0] = sExtraNayrusLoveTimers[1] = sExtraNayrusLoveTimers[2] = 0;
+
     sP2MagicCapacity = 0;
     sP2MagicTarget = 0;
     sP2MagicFillTarget = 0;
@@ -4297,6 +4404,39 @@ void Magic_FillForPlayer(PlayState* play, Player* player) {
     Magic_Fill(play);
 }
 
+/**
+ * A Great Fairy (or anything else that fully restores "Link") looks after everybody, and what she teaches
+ * player 1 the others learn as well.
+ */
+void LocalMP_RestoreOtherPlayers(PlayState* play, s32 withMagic) {
+    Actor* actor;
+
+    for (actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; actor != NULL; actor = actor->next) {
+        Player* player = (Player*)actor;
+        u8 port = player->controllerPort;
+
+        if ((actor->id != ACTOR_PLAYER) || (actor->update == NULL) || !Magic_IsSecondaryPort(port)) {
+            continue;
+        }
+        if (port == 2) {
+            gSaveContext.health2 = gSaveContext.healthCapacity;
+        } else if (port == 3) {
+            gSaveContext.health3 = gSaveContext.healthCapacity;
+        } else {
+            gSaveContext.health4 = gSaveContext.healthCapacity;
+        }
+        if (withMagic && gSaveContext.isMagicAcquired) {
+            *Magic_GetAcquiredPtrForPort(port) = true;
+            if (gSaveContext.isDoubleMagicAcquired && !*Magic_GetDoubleAcquiredPtrForPort(port)) {
+                *Magic_GetDoubleAcquiredPtrForPort(port) = true;
+                *Magic_GetLevelPtrForPort(port) = 0;
+            }
+            Magic_InitForPort(port);
+            Magic_FillForPlayer(play, player);
+        }
+    }
+}
+
 void Magic_ResetForPlayer(PlayState* play, Player* player) {
     u8 controllerPort = Magic_GetControllerPortForPlayer(player);
     s16* magicState;
@@ -4342,7 +4482,7 @@ static s32 Magic_RequestChangeSecondary(PlayState* play, u8 controllerPort, s16 
         case MAGIC_CONSUME_NOW_ALT:
             if ((*magicState == MAGIC_STATE_IDLE) || (*magicState == MAGIC_STATE_CONSUME_LENS)) {
                 if (*magicState == MAGIC_STATE_CONSUME_LENS) {
-                    play->actorCtx.lensActive = false;
+                    LocalMP_SetLensForPort(play, controllerPort, false);
                 }
                 *magicTarget = *magic - amount;
                 *magicState = MAGIC_STATE_CONSUME_SETUP;
@@ -4356,7 +4496,7 @@ static s32 Magic_RequestChangeSecondary(PlayState* play, u8 controllerPort, s16 
         case MAGIC_CONSUME_WAIT_NO_PREVIEW:
             if ((*magicState == MAGIC_STATE_IDLE) || (*magicState == MAGIC_STATE_CONSUME_LENS)) {
                 if (*magicState == MAGIC_STATE_CONSUME_LENS) {
-                    play->actorCtx.lensActive = false;
+                    LocalMP_SetLensForPort(play, controllerPort, false);
                 }
                 *magicTarget = *magic - amount;
                 *magicState = MAGIC_STATE_METER_FLASH_3;
@@ -4382,7 +4522,7 @@ static s32 Magic_RequestChangeSecondary(PlayState* play, u8 controllerPort, s16 
         case MAGIC_CONSUME_WAIT_PREVIEW:
             if ((*magicState == MAGIC_STATE_IDLE) || (*magicState == MAGIC_STATE_CONSUME_LENS)) {
                 if (*magicState == MAGIC_STATE_CONSUME_LENS) {
-                    play->actorCtx.lensActive = false;
+                    LocalMP_SetLensForPort(play, controllerPort, false);
                 }
                 *magicTarget = *magic - amount;
                 *magicState = MAGIC_STATE_METER_FLASH_2;
@@ -4456,7 +4596,7 @@ s32 Magic_RequestChange(PlayState* play, s16 amount, s16 type) {
             if ((gSaveContext.magicState == MAGIC_STATE_IDLE) ||
                 (gSaveContext.magicState == MAGIC_STATE_CONSUME_LENS)) {
                 if (gSaveContext.magicState == MAGIC_STATE_CONSUME_LENS) {
-                    play->actorCtx.lensActive = false;
+                    LocalMP_SetLensForPort(play, 1, false);
                 }
                 gSaveContext.magicTarget = gSaveContext.magic - amount;
                 gSaveContext.magicState = MAGIC_STATE_CONSUME_SETUP;
@@ -4470,7 +4610,7 @@ s32 Magic_RequestChange(PlayState* play, s16 amount, s16 type) {
             if ((gSaveContext.magicState == MAGIC_STATE_IDLE) ||
                 (gSaveContext.magicState == MAGIC_STATE_CONSUME_LENS)) {
                 if (gSaveContext.magicState == MAGIC_STATE_CONSUME_LENS) {
-                    play->actorCtx.lensActive = false;
+                    LocalMP_SetLensForPort(play, 1, false);
                 }
                 gSaveContext.magicTarget = gSaveContext.magic - amount;
                 gSaveContext.magicState = MAGIC_STATE_METER_FLASH_3;
@@ -4500,7 +4640,7 @@ s32 Magic_RequestChange(PlayState* play, s16 amount, s16 type) {
             if ((gSaveContext.magicState == MAGIC_STATE_IDLE) ||
                 (gSaveContext.magicState == MAGIC_STATE_CONSUME_LENS)) {
                 if (gSaveContext.magicState == MAGIC_STATE_CONSUME_LENS) {
-                    play->actorCtx.lensActive = false;
+                    LocalMP_SetLensForPort(play, 1, false);
                 }
                 gSaveContext.magicTarget = gSaveContext.magic - amount;
                 gSaveContext.magicState = MAGIC_STATE_METER_FLASH_2;
@@ -4701,10 +4841,14 @@ void Interface_UpdateMagicBar(PlayState* play) {
                         break;
                     }
                 }
+                if ((Interface_GetQuickItemForPortAndSlot(1, 0) == ITEM_LENS) ||
+                    (Interface_GetQuickItemForPortAndSlot(1, 1) == ITEM_LENS)) {
+                    hasLens = true;
+                }
                 if ((gSaveContext.magic == 0) ||
                     ((Player_GetEnvironmentalHazard(play) >= 2) && (Player_GetEnvironmentalHazard(play) < 5)) ||
-                    !hasLens || !play->actorCtx.lensActive) {
-                    play->actorCtx.lensActive = false;
+                    !hasLens || !LocalMP_IsLensActiveForPort(1)) {
+                    LocalMP_SetLensForPort(play, 1, false);
                     Audio_PlaySoundGeneral(NA_SE_SY_GLASSMODE_OFF, &gSfxDefaultPos, 4, &gSfxDefaultFreqAndVolScale,
                                            &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
                     gSaveContext.magicState = MAGIC_STATE_IDLE;
@@ -4909,6 +5053,10 @@ static void Magic_UpdateSecondary(PlayState* play, u8 controllerPort) {
             if ((play->pauseCtx.state == 0) && (play->pauseCtx.debugState == 0) && (msgCtx->msgMode == MSGMODE_NONE) &&
                 (play->gameOverCtx.state == GAMEOVER_INACTIVE) && (play->transitionTrigger == TRANS_TRIGGER_OFF) &&
                 (play->transitionMode == TRANS_MODE_OFF) && !Play_InCsMode(play)) {
+                Player* lensPlayer = LocalMP_FindPlayerByPort(play, controllerPort);
+                bool isUnderwater = (lensPlayer != NULL) && (lensPlayer->underwaterTimer > 80) &&
+                                    ((lensPlayer->currentBoots == PLAYER_BOOTS_IRON) ||
+                                     (lensPlayer->underwaterTimer >= 300));
                 bool hasLens = false;
 
                 for (s32 buttonIndex = 1; buttonIndex < ((CVarGetInteger(CVAR_ENHANCEMENT("DpadEquips"), 0) != 0)
@@ -4927,10 +5075,9 @@ static void Magic_UpdateSecondary(PlayState* play, u8 controllerPort) {
                 }
 
                 if ((*magic == 0) ||
-                    ((Player_GetEnvironmentalHazard(play) >= PLAYER_ENV_HAZARD_UNDERWATER_FLOOR) &&
-                     (Player_GetEnvironmentalHazard(play) <= PLAYER_ENV_HAZARD_UNDERWATER_FREE)) ||
-                    !hasLens || !play->actorCtx.lensActive) {
-                    play->actorCtx.lensActive = false;
+                    isUnderwater ||
+                    !hasLens || !LocalMP_IsLensActiveForPort(controllerPort)) {
+                    LocalMP_SetLensForPort(play, controllerPort, false);
                     Audio_PlaySoundGeneral(NA_SE_SY_GLASSMODE_OFF, &gSfxDefaultPos, 4, &gSfxDefaultFreqAndVolScale,
                                            &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
                     *magicState = MAGIC_STATE_IDLE;
@@ -5045,7 +5192,7 @@ void Interface_DrawMagicBar(PlayState* play) {
 
     OPEN_DISPS(play->state.gfxCtx);
 
-    if (gSaveContext.magicLevel != 0) {
+    if ((gSaveContext.magicLevel != 0) && !LocalMP_IsHudPortHidden(1)) {
         s16 X_Margins;
         s16 Y_Margins;
         if (CVarGetInteger(CVAR_COSMETIC("HUD.MagicBar.UseMargins"), 0) != 0) {
@@ -5276,7 +5423,7 @@ void Interface_DrawMagicBar(PlayState* play) {
                 s16 magicY;
                 u8 controllerPort = i + 1;
 
-                if (Magic_GetLevelForPort(controllerPort) == 0) {
+                if ((Magic_GetLevelForPort(controllerPort) == 0) || LocalMP_IsHudPortHidden(controllerPort)) {
                     continue;
                 }
 
@@ -6825,6 +6972,34 @@ static void Interface_DrawItemIconTextureAt(PlayState* play, void* texture, s16 
     CLOSE_DISPS(play->state.gfxCtx);
 }
 
+/**
+ * What a player has on the B button. The gallery and the pond put their own item there, but only one player plays; the
+ * others still have the sword.
+ */
+s32 Interface_GetButtonBItemForPort(PlayState* play, s32 controllerPort) {
+    s32 item = gSaveContext.equips.buttonItems[0];
+    Player* minigamePlayer = LocalMP_GetMinigamePlayer(play);
+
+    if ((minigamePlayer != NULL) && (minigamePlayer->controllerPort != controllerPort) &&
+        ((item == ITEM_FISHING_POLE) || (item == ITEM_BOW) || (item == ITEM_SLINGSHOT))) {
+        return (gSaveContext.buttonStatus[0] < ITEM_NONE_FE) ? gSaveContext.buttonStatus[0] : ITEM_NONE;
+    }
+    return item;
+}
+
+// Shots left in a running game instead of the own supply, or -1.
+static s16 sMinigameAmmo = -1;
+
+static s16 Interface_GetMinigameAmmo(PlayState* play, s32 item) {
+    if ((item == ITEM_BOW) || (item == ITEM_SLINGSHOT)) {
+        return (play->shootingGalleryStatus > 1) ? play->shootingGalleryStatus - 1 : -1;
+    }
+    if ((play->sceneNum == SCENE_BOMBCHU_BOWLING_ALLEY) && Flags_GetSwitch(play, 0x38)) {
+        return MAX(play->bombchuBowlingStatus, 0);
+    }
+    return -1;
+}
+
 static void Interface_DrawAmmoCountForItemAt(PlayState* play, s16 item, s16 alpha, s16 x, s16 y) {
     s16 tens;
     s16 ammo;
@@ -6840,11 +7015,13 @@ static void Interface_DrawAmmoCountForItemAt(PlayState* play, s16 item, s16 alph
             item = ITEM_BOW;
         }
 
-        ammo = AMMO(item);
+        ammo = (sMinigameAmmo >= 0) ? sMinigameAmmo : AMMO(item);
 
         gDPPipeSync(OVERLAY_DISP++);
 
-        if (((item == ITEM_BOW) && (ammo == CUR_CAPACITY(UPG_QUIVER))) ||
+        if (sMinigameAmmo >= 0) {
+            // Counts down like everywhere else, but is never "full".
+        } else if (((item == ITEM_BOW) && (ammo == CUR_CAPACITY(UPG_QUIVER))) ||
             ((item == ITEM_BOMB) && (ammo == CUR_CAPACITY(UPG_BOMB_BAG))) ||
             ((item == ITEM_SLINGSHOT) && (ammo == CUR_CAPACITY(UPG_BULLET_BAG))) ||
             ((item == ITEM_STICK) && (ammo == CUR_CAPACITY(UPG_STICKS))) ||
@@ -6965,7 +7142,7 @@ static void Interface_DrawRadialQuickMenuHud(PlayState* play, s16 playerCount) {
         s16 j;
         Viewport viewport;
 
-        if (!state->active || (state->itemCount == 0)) {
+        if (!state->active || (state->itemCount == 0) || LocalMP_IsHudPortHidden(controllerPort)) {
             continue;
         }
 
@@ -7340,6 +7517,9 @@ static void Interface_DrawOriginalMultiplayerItemHud(PlayState* play) {
     for (i = 0; i < playerCount; i++) {
         s16 controllerPort = i + 1;
 
+        if (LocalMP_IsHudPortHidden(controllerPort)) {
+            continue;
+        }
         gDPSetPrimColor(OVERLAY_DISP++, 0, 0, swordButtonColor.r, swordButtonColor.g, swordButtonColor.b,
                         interfaceCtx->bAlpha);
         OVERLAY_DISP = Gfx_TextureIA8(OVERLAY_DISP, gButtonBackgroundTex, 32, 32, playerSwordX[i] + bgOffset,
@@ -7384,7 +7564,7 @@ static void Interface_DrawOriginalMultiplayerItemHud(PlayState* play) {
     CLOSE_DISPS(play->state.gfxCtx);
 
     for (i = 1; i < playerCount; i++) {
-        if (playerDrawMagic[i]) {
+        if (playerDrawMagic[i] && !LocalMP_IsHudPortHidden(i + 1)) {
             Interface_DrawMagicMeterForPortAt(play, i + 1, playerMagicX[i], playerMagicY[i]);
         }
     }
@@ -7397,35 +7577,24 @@ static void Interface_DrawOriginalMultiplayerItemHud(PlayState* play) {
     gDPSetEnvColor(OVERLAY_DISP++, 0, 0, 0, 255);
     CLOSE_DISPS(play->state.gfxCtx);
 
-    if ((gSaveContext.equips.buttonItems[0] != ITEM_NONE) && (gSaveContext.equips.buttonItems[0] < ITEM_NONE_FE)) {
-        Interface_DrawItemIconTextureAt(play, gItemIcons[gSaveContext.equips.buttonItems[0]], playerSwordX[0],
-                                        playerSwordY[0], 24, 24);
-        Interface_DrawAmmoCountForItemAt(play, gSaveContext.equips.buttonItems[0], interfaceCtx->bAlpha,
-                                         playerSwordX[0] + 1, playerSwordY[0] + 13);
+    for (i = 0; i < playerCount; i++) {
+        s32 item = Interface_GetButtonBItemForPort(play, i + 1);
 
-        Interface_DrawItemIconTextureAt(play, gItemIcons[gSaveContext.equips.buttonItems[0]], playerSwordX[1],
-                                        playerSwordY[1], 24, 24);
-        Interface_DrawAmmoCountForItemAt(play, gSaveContext.equips.buttonItems[0], interfaceCtx->bAlpha,
-                                         playerSwordX[1] + 1, playerSwordY[1] + 13);
-
-        if (playerCount >= 3) {
-            Interface_DrawItemIconTextureAt(play, gItemIcons[gSaveContext.equips.buttonItems[0]], playerSwordX[2],
-                                            playerSwordY[2], 24, 24);
-            Interface_DrawAmmoCountForItemAt(play, gSaveContext.equips.buttonItems[0], interfaceCtx->bAlpha,
-                                             playerSwordX[2] + 1, playerSwordY[2] + 13);
-        }
-
-        if (playerCount >= 4) {
-            Interface_DrawItemIconTextureAt(play, gItemIcons[gSaveContext.equips.buttonItems[0]], playerSwordX[3],
-                                            playerSwordY[3], 24, 24);
-            Interface_DrawAmmoCountForItemAt(play, gSaveContext.equips.buttonItems[0], interfaceCtx->bAlpha,
-                                             playerSwordX[3] + 1, playerSwordY[3] + 13);
+        if ((item != ITEM_NONE) && (item < ITEM_NONE_FE) && !LocalMP_IsHudPortHidden(i + 1)) {
+            Interface_DrawItemIconTextureAt(play, gItemIcons[item], playerSwordX[i], playerSwordY[i], 24, 24);
+            sMinigameAmmo = Interface_GetMinigameAmmo(play, item);
+            Interface_DrawAmmoCountForItemAt(play, item, interfaceCtx->bAlpha, playerSwordX[i] + 1,
+                                             playerSwordY[i] + 13);
+            sMinigameAmmo = -1;
         }
     }
 
     for (i = 0; i < playerCount; i++) {
         s16 controllerPort = i + 1;
 
+        if (LocalMP_IsHudPortHidden(controllerPort)) {
+            continue;
+        }
         Interface_DrawQuickItemHudAt(play, controllerPort, 0, playerItemX[i], playerItemY[i]);
 
         if (secondSlotEnabled) {
@@ -7574,6 +7743,125 @@ const char* digitTextures[] = { gCounterDigit0Tex, gCounterDigit1Tex, gCounterDi
                                 gCounterDigit8Tex, gCounterDigit9Tex, gCounterColonTex,  gCounterDigit1Tex,
                                 gCounterDigit2Tex, gCounterDigit3Tex, gCounterDigit4Tex, gCounterDigit5Tex,
                                 gCounterDigit6Tex, gCounterDigit7Tex, gCounterDigit8Tex };
+
+/**
+ * The hazard (heat, or being under water for too long) a player suffers from and has no tunic against.
+ */
+static s32 Interface_GetEnvHazardForPlayer(PlayState* play, Player* player) {
+    s32 hazard = Player_GetEnvironmentalHazardForPlayer(play, player);
+    s32 tunic = CUR_EQUIP_VALUE(EQUIP_TYPE_TUNIC);
+
+    if (hazard == PLAYER_ENV_HAZARD_HOTROOM) {
+        if ((tunic == EQUIP_VALUE_TUNIC_GORON) || (CVarGetInteger(CVAR_CHEAT("SuperTunic"), 0) != 0)) {
+            return PLAYER_ENV_HAZARD_NONE;
+        }
+    } else if ((hazard >= PLAYER_ENV_HAZARD_UNDERWATER_FLOOR) && (hazard <= PLAYER_ENV_HAZARD_UNDERWATER_FREE)) {
+        if ((tunic == EQUIP_VALUE_TUNIC_ZORA) || (CVarGetInteger(CVAR_CHEAT("SuperTunic"), 0) != 0)) {
+            return PLAYER_ENV_HAZARD_NONE;
+        }
+    }
+    return hazard;
+}
+
+static s32 Interface_IsHarmfulEnvHazard(s32 hazard) {
+    return (hazard == PLAYER_ENV_HAZARD_HOTROOM) || (hazard == PLAYER_ENV_HAZARD_UNDERWATER_FLOOR) ||
+           (hazard == PLAYER_ENV_HAZARD_UNDERWATER_FREE);
+}
+
+static Player* Interface_GetEnvHazardPlayer(PlayState* play, s32 port) {
+    return LocalMP_IsHudPortHidden(port) ? NULL : LocalMP_FindPlayerByPort(play, port);
+}
+
+/** The hazard that decides whether the timer runs: a harmful one if anybody suffers from one. */
+static s32 Interface_GetPartyEnvHazard(PlayState* play) {
+    s32 result = PLAYER_ENV_HAZARD_NONE;
+    s32 port;
+
+    for (port = 1; port <= 4; port++) {
+        Player* player = Interface_GetEnvHazardPlayer(play, port);
+
+        if (player != NULL) {
+            s32 hazard = Interface_GetEnvHazardForPlayer(play, player);
+
+            if ((result == PLAYER_ENV_HAZARD_NONE) ||
+                (Interface_IsHarmfulEnvHazard(hazard) && !Interface_IsHarmfulEnvHazard(result))) {
+                result = hazard;
+            }
+        }
+    }
+    return result;
+}
+
+static s32 Interface_IsSufferingFromEnvHazard(PlayState* play, Player* player) {
+    return (player != NULL) && !(player->stateFlags1 & PLAYER_STATE1_DEAD) &&
+           (*Health_GetPtrForPlayer(player) > 0) &&
+           Interface_IsHarmfulEnvHazard(Interface_GetEnvHazardForPlayer(play, player));
+}
+
+static s32 Interface_CanStartEnvHazardTimer(PlayState* play) {
+    s32 port;
+
+    for (port = 1; port <= 4; port++) {
+        Player* player = Interface_GetEnvHazardPlayer(play, port);
+
+        if (Interface_IsSufferingFromEnvHazard(play, player) && ((*Health_GetPtrForPlayer(player) >> 1) != 0)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Everybody can hold out as long as their own health allows. The clock on screen shows whoever has the least time. */
+static void Interface_StartEnvHazardTimers(PlayState* play) {
+    s32 port;
+
+    gSaveContext.timerSeconds = 0;
+    for (port = 1; port <= 4; port++) {
+        Player* player = Interface_GetEnvHazardPlayer(play, port);
+
+        sEnvHazardSeconds[port - 1] = -1;
+        if (Interface_IsSufferingFromEnvHazard(play, player)) {
+            sEnvHazardSeconds[port - 1] = MAX(*Health_GetPtrForPlayer(player) >> 1, 1);
+            if ((gSaveContext.timerSeconds == 0) || (sEnvHazardSeconds[port - 1] < gSaveContext.timerSeconds)) {
+                gSaveContext.timerSeconds = sEnvHazardSeconds[port - 1];
+            }
+        }
+    }
+}
+
+static void Interface_TickEnvHazardTimers(PlayState* play) {
+    s16 shortest = 0;
+    s32 anybodySuffers = false;
+    s32 port;
+
+    for (port = 1; port <= 4; port++) {
+        Player* player = Interface_GetEnvHazardPlayer(play, port);
+        s16* seconds = &sEnvHazardSeconds[port - 1];
+
+        if (!Interface_IsSufferingFromEnvHazard(play, player)) {
+            *seconds = -1;
+            continue;
+        }
+        anybodySuffers = true;
+        if (*seconds < 0) {
+            // Went in after the others.
+            *seconds = MAX(*Health_GetPtrForPlayer(player) >> 1, 1);
+        }
+        if (*seconds > 0) {
+            (*seconds)--;
+        }
+        if (*seconds == 0) {
+            *seconds = -1;
+            *Health_GetPtrForPlayer(player) = 0;
+            play->damagePlayer(play, player, -2);
+        } else if ((shortest == 0) || (*seconds < shortest)) {
+            shortest = *seconds;
+        }
+    }
+    if (anybodySuffers) {
+        gSaveContext.timerSeconds = shortest;
+    }
+}
 
 void Interface_Draw(PlayState* play) {
     static s16 magicArrowEffectsR[] = { 255, 100, 255 };
@@ -8503,7 +8791,11 @@ void Interface_Draw(PlayState* play) {
                 case TIMER_STATE_ENV_HAZARD_INIT:
                     sTimerStateTimer = 20;
                     sTimerNextSecondTimer = 20;
-                    gSaveContext.timerSeconds = gSaveContext.health >> 1;
+                    if (sEnvHazardActive) {
+                        Interface_StartEnvHazardTimers(play);
+                    } else {
+                        gSaveContext.timerSeconds = gSaveContext.health >> 1;
+                    }
                     gSaveContext.timerState = TIMER_STATE_ENV_HAZARD_PREVIEW;
                     break;
                 case TIMER_STATE_ENV_HAZARD_PREVIEW:
@@ -8578,7 +8870,9 @@ void Interface_Draw(PlayState* play) {
                     if ((gSaveContext.timerState >= TIMER_STATE_ENV_HAZARD_MOVE) && (msgCtx->msgLength == 0)) {
                         sTimerNextSecondTimer--;
                         if (sTimerNextSecondTimer == 0) {
-                            if (gSaveContext.timerSeconds != 0) {
+                            if (sEnvHazardActive) {
+                                Interface_TickEnvHazardTimers(play);
+                            } else if (gSaveContext.timerSeconds != 0) {
                                 gSaveContext.timerSeconds--;
                             }
 
@@ -8586,21 +8880,6 @@ void Interface_Draw(PlayState* play) {
 
                             if (gSaveContext.timerSeconds == 0) {
                                 gSaveContext.timerState = TIMER_STATE_STOP;
-                                if (sEnvHazardActive) {
-                                    gSaveContext.health = 0;
-                                    Actor* playerActor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head;
-                                    s32 sanity = 0;
-                                    while ((playerActor != NULL) && (sanity < 2000)) {
-                                        if ((playerActor->id == ACTOR_PLAYER) && (playerActor->update != NULL)) {
-                                            Player* player = (Player*)playerActor;
-                                            if (Player_IsTargetable(player)) {
-                                                play->damagePlayer(play, player, -(gSaveContext.health + 2));
-                                            }
-                                        }
-                                        playerActor = playerActor->next;
-                                        sanity++;
-                                    }
-                                }
                                 sEnvHazardActive = false;
                             } else if (gSaveContext.timerSeconds > 60) {
                                 if (timerDigits[4] == 1) {
@@ -9045,6 +9324,36 @@ void Interface_DrawTotalGameplayTimer(PlayState* play) {
     }
 }
 
+/**
+ * Several players can have the same bottle or quest item ready. What one of them does with it (drink it, give it
+ * away, let it hatch) has to show on everybody's button, or the others could use what is no longer there.
+ */
+static void Interface_SyncSharedItems(PlayState* play) {
+    s32 i;
+
+    if ((Interface_GetLocalMultiplayerPlayerCount() <= 1) || !Interface_IsOriginalMultiplayerItemModeEnabled()) {
+        return;
+    }
+
+    for (i = 1; i < 4; i++) {
+        u8 slot = gSaveContext.equips.cButtonSlots[i - 1];
+        u8 item;
+
+        if ((slot < SLOT_BOTTLE_1) || (slot > SLOT_TRADE_CHILD) ||
+            (gSaveContext.equips.buttonItems[i] == ITEM_NONE)) {
+            continue;
+        }
+
+        item = gSaveContext.inventory.items[slot];
+        if (gSaveContext.equips.buttonItems[i] != item) {
+            gSaveContext.equips.buttonItems[i] = item;
+            if (item < ITEM_NONE_FE) {
+                Interface_LoadItemIcon1(play, i);
+            }
+        }
+    }
+}
+
 void Interface_Update(PlayState* play) {
     static u8 D_80125B60 = 0;
     static s16 sPrevTimeIncrement = 0;
@@ -9062,6 +9371,7 @@ void Interface_Update(PlayState* play) {
     Bottom_HUD_Margin = CVarGetInteger(CVAR_COSMETIC("HUD.Margin.B"), 0);
 
     GameInteractor_ExecuteOnInterfaceUpdate();
+    Interface_SyncSharedItems(play);
 
     bool isPal = ResourceMgr_GetGameRegion(0) == GAME_REGION_PAL;
 
@@ -9221,19 +9531,7 @@ void Interface_Update(PlayState* play) {
     }
 
     HealthMeter_HandleCriticalAlarm(play);
-    sEnvHazard = Player_GetEnvironmentalHazard(play);
-
-    if (sEnvHazard == PLAYER_ENV_HAZARD_HOTROOM) {
-        if (CUR_EQUIP_VALUE(EQUIP_TYPE_TUNIC) == EQUIP_VALUE_TUNIC_GORON ||
-            CVarGetInteger(CVAR_CHEAT("SuperTunic"), 0) != 0) {
-            sEnvHazard = PLAYER_ENV_HAZARD_NONE;
-        }
-    } else if ((Player_GetEnvironmentalHazard(play) >= 2) && (Player_GetEnvironmentalHazard(play) < 5)) {
-        if (CUR_EQUIP_VALUE(EQUIP_TYPE_TUNIC) == EQUIP_VALUE_TUNIC_ZORA ||
-            CVarGetInteger(CVAR_CHEAT("SuperTunic"), 0) != 0) {
-            sEnvHazard = PLAYER_ENV_HAZARD_NONE;
-        }
-    }
+    sEnvHazard = Interface_GetPartyEnvHazard(play);
 
     HealthMeter_Update(play);
 
@@ -9383,7 +9681,7 @@ void Interface_Update(PlayState* play) {
     if (gSaveContext.timerState == TIMER_STATE_OFF) {
         if (((sEnvHazard == PLAYER_ENV_HAZARD_HOTROOM) || (sEnvHazard == PLAYER_ENV_HAZARD_UNDERWATER_FLOOR) ||
              (sEnvHazard == PLAYER_ENV_HAZARD_UNDERWATER_FREE)) &&
-            ((gSaveContext.health >> 1) != 0)) {
+            Interface_CanStartEnvHazardTimer(play)) {
             gSaveContext.timerState = TIMER_STATE_ENV_HAZARD_INIT;
             gSaveContext.timerX[TIMER_ID_MAIN] = 140;
             gSaveContext.timerY[TIMER_ID_MAIN] = 80;

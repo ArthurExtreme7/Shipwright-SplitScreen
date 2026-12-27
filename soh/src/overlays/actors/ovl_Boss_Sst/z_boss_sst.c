@@ -1768,7 +1768,9 @@ void BossSst_HandClap(BossSst* this, PlayState* play) {
     }
 
     if (player->actor.parent == &this->actor) {
-        player->av2.actionVar2 = 0;
+        if (player->stateFlags2 & PLAYER_STATE2_GRABBED_BY_ENEMY) {
+            player->av2.actionVar2 = 0;
+        }
         player->actor.world.pos = this->actor.world.pos;
     }
 }
@@ -1863,7 +1865,9 @@ void BossSst_HandGrab(BossSst* this, PlayState* play) {
     this->actor.world.pos.x += this->actor.speedXZ * Math_SinS(this->actor.world.rot.y);
     this->actor.world.pos.z += this->actor.speedXZ * Math_CosS(this->actor.world.rot.y);
     if (player->stateFlags2 & PLAYER_STATE2_GRABBED_BY_ENEMY) {
-        player->av2.actionVar2 = 0;
+        if (player->stateFlags2 & PLAYER_STATE2_GRABBED_BY_ENEMY) {
+            player->av2.actionVar2 = 0;
+        }
         player->actor.world.pos = this->actor.world.pos;
         player->actor.shape.rot.y = this->actor.shape.rot.y;
     }
@@ -1957,7 +1961,9 @@ void BossSst_HandSwing(BossSst* this, PlayState* play) {
     }
 
     if (player->stateFlags2 & PLAYER_STATE2_GRABBED_BY_ENEMY) {
-        player->av2.actionVar2 = 0;
+        if (player->stateFlags2 & PLAYER_STATE2_GRABBED_BY_ENEMY) {
+            player->av2.actionVar2 = 0;
+        }
         Math_Vec3f_Copy(&player->actor.world.pos, &this->actor.world.pos);
         player->actor.shape.rot.x = this->actor.shape.rot.x;
         player->actor.shape.rot.z = (this->vParity * -0x4000) + this->actor.shape.rot.z;
@@ -2440,7 +2446,9 @@ void BossSst_HandReleasePlayer(BossSst* this, PlayState* play, s32 dropPlayer) {
 
     if (player->actor.parent == &this->actor) {
         player->actor.parent = NULL;
-        player->av2.actionVar2 = 100;
+        if (player->stateFlags2 & PLAYER_STATE2_GRABBED_BY_ENEMY) {
+            player->av2.actionVar2 = 100;
+        }
         this->colliderJntSph.base.ocFlags1 |= OC1_ON;
         OTHER_HAND(this)->colliderJntSph.base.ocFlags1 |= OC1_ON;
         if (dropPlayer) {

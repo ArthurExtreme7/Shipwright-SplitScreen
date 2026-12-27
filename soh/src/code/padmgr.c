@@ -1,4 +1,5 @@
 #include "global.h"
+#include "soh/Enhancements/debugger/LocalMPTestDriver.h"
 #include "vt.h"
 #include <string.h>
 
@@ -9,7 +10,7 @@
 
 s32 D_8012D280 = 1;
 
-void OTRControllerCallback(uint8_t rumble);
+void OTRControllerCallback(uint8_t rumblePorts);
 
 OSMesgQueue* PadMgr_LockSerialMesgQueue(PadMgr* padMgr) {
     OSMesgQueue* ctrlrQ = NULL;
@@ -300,8 +301,14 @@ void PadMgr_ProcessInputs(PadMgr* padMgr) {
         // #endregion
     }
 
-    uint8_t rumble = (padMgr->rumbleEnable[0] > 0);
-    OTRControllerCallback(rumble);
+    // One bit for each controller.
+    uint8_t rumblePorts = 0;
+    for (i = 0; i < 4; i++) {
+        if (padMgr->rumbleEnable[i] > 0) {
+            rumblePorts |= 1 << i;
+        }
+    }
+    OTRControllerCallback(rumblePorts);
 
     PadMgr_UnlockPadData(padMgr);
 }
@@ -317,6 +324,8 @@ void PadMgr_HandleRetraceMsg(PadMgr* padMgr) {
     }
     osRecvMesg(queue, NULL, OS_MESG_BLOCK);
     osContGetReadData(padMgr->pads);
+    LocalMPTest_OverridePads(padMgr->pads);
+    LocalMP_RemapSoloPads(padMgr->pads);
 
     Mouse_UpdateAll();
 

@@ -387,7 +387,7 @@ typedef enum {
     // true
     // ```
     // #### `args`
-    // - None
+    // - `*Player`
     VB_CRAWL_SPEED_ENTER,
 
     // #### `result`
@@ -395,7 +395,7 @@ typedef enum {
     // true
     // ```
     // #### `args`
-    // - None
+    // - `*Player`
     VB_CRAWL_SPEED_EXIT,
 
     // #### `result`
@@ -416,7 +416,8 @@ typedef enum {
     // true
     // ```
     // #### `args`
-    // - None
+    // - `*Player`
+    // - `*Input` (of that player)
     VB_CRAWL_SPEED_INCREASE,
 
     // #### `result`

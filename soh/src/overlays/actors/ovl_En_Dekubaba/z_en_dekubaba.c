@@ -1051,7 +1051,7 @@ void EnDekubaba_UpdateDamage(EnDekubaba* this, PlayState* play) {
         if ((this->collider.base.colType != COLTYPE_HARD) &&
             ((this->actor.colChkInfo.damageEffect != DEKUBABA_DMGEFF_NONE) || (this->actor.colChkInfo.damage != 0))) {
 
-            phi_s0 = this->actor.colChkInfo.health - this->actor.colChkInfo.damage;
+            phi_s0 = this->actor.colChkInfo.health - Actor_ScaleDamage(&this->actor, this->actor.colChkInfo.damage);
 
             if (this->actionFunc != EnDekubaba_StunnedVertical) {
                 if ((this->actor.colChkInfo.damageEffect == DEKUBABA_DMGEFF_BOOMERANG) ||
@@ -1099,7 +1099,7 @@ void EnDekubaba_UpdateDamage(EnDekubaba* this, PlayState* play) {
     } else if ((play->actorCtx.unk_02 != 0) && (this->collider.base.colType != COLTYPE_HARD) &&
                (this->actionFunc != EnDekubaba_StunnedVertical) && (this->actionFunc != EnDekubaba_Hit) &&
                (this->actor.colChkInfo.health != 0)) {
-        this->actor.colChkInfo.health--;
+        this->actor.colChkInfo.health -= Actor_ScaleDamage(&this->actor, 1);
         this->actor.dropFlag = 0x00;
         EnDekubaba_SetupHit(this, 1);
     } else {

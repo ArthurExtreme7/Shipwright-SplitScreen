@@ -158,7 +158,7 @@ void Message_UpdateOcarinaGame(PlayState* play) {
 }
 
 u8 Message_ShouldAdvance(PlayState* play) {
-    Input* input = &play->state.input[0];
+    Input* input = LocalMP_GetMessageInput(play);
 
     bool isB_Held = CVarGetInteger(CVAR_ENHANCEMENT("SkipText"), 0) != 0 ? CHECK_BTN_ALL(input->cur.button, BTN_B)
                                                                          : CHECK_BTN_ALL(input->press.button, BTN_B);
@@ -171,7 +171,7 @@ u8 Message_ShouldAdvance(PlayState* play) {
 }
 
 u8 Message_ShouldAdvanceSilent(PlayState* play) {
-    Input* input = &play->state.input[0];
+    Input* input = LocalMP_GetMessageInput(play);
 
     bool isB_Held = CVarGetInteger(CVAR_ENHANCEMENT("SkipText"), 0) != 0 ? CHECK_BTN_ALL(input->cur.button, BTN_B)
                                                                          : CHECK_BTN_ALL(input->press.button, BTN_B);
@@ -198,7 +198,7 @@ void Message_CloseTextbox(PlayState* play) {
 void Message_HandleChoiceSelection(PlayState* play, u8 numChoices) {
     static s16 sAnalogStickHeld = false;
     MessageContext* msgCtx = &play->msgCtx;
-    Input* input = &play->state.input[0];
+    Input* input = LocalMP_GetMessageInput(play);
     bool dpad = CVarGetInteger(CVAR_SETTING("DpadInText"), 0);
 
     if ((input->rel.stick_y >= 30 && !sAnalogStickHeld) || (dpad && CHECK_BTN_ALL(input->press.button, BTN_DUP))) {
@@ -3353,8 +3353,8 @@ void Message_DrawMain(PlayState* play, Gfx** p) {
                           0);
 
         bool isB_Held = CVarGetInteger(CVAR_ENHANCEMENT("SkipText"), 0) != 0
-                            ? CHECK_BTN_ALL(play->state.input[0].cur.button, BTN_B)
-                            : CHECK_BTN_ALL(play->state.input[0].press.button, BTN_B);
+                            ? CHECK_BTN_ALL(LocalMP_GetMessageInput(play)->cur.button, BTN_B)
+                            : CHECK_BTN_ALL(LocalMP_GetMessageInput(play)->press.button, BTN_B);
 
         switch (msgCtx->msgMode) {
             case MSGMODE_TEXT_START:
@@ -3789,6 +3789,8 @@ void Message_DrawMain(PlayState* play, Gfx** p) {
                         Message_CloseTextbox(play);
                         if (msgCtx->lastPlayedSong == OCARINA_SONG_EPONAS) {
                             DREG(53) = 1;
+                            // Local multiplayer: players 2-4 get an Epona of their own.
+                            EnHorse_LocalMPOnEponaSong(play);
                         }
                         osSyncPrintf(VT_FGCOL(YELLOW));
                         osSyncPrintf("☆☆☆ocarina=%d   message->ocarina_no=%d  ", msgCtx->lastPlayedSong,
@@ -4418,7 +4420,7 @@ void Message_Update(PlayState* play) {
     MessageContext* msgCtx = &play->msgCtx;
     InterfaceContext* interfaceCtx = &play->interfaceCtx;
     Player* player = GET_PLAYER(play);
-    Input* input = &play->state.input[0];
+    Input* input = LocalMP_GetMessageInput(play);
     s16 var;
     s16 focusScreenPosX;
     s16 averageY = 0;
@@ -4649,6 +4651,7 @@ void Message_Update(PlayState* play) {
             if ((msgCtx->textId >= 0xC2 && msgCtx->textId < 0xC7) ||
                 (msgCtx->textId >= 0xFA && msgCtx->textId < 0xFE)) {
                 gSaveContext.healthAccumulator = MAX_HEALTH; // Refill 20 hearts
+                LocalMP_RestoreOtherPlayers(play, false);
             }
             if (msgCtx->textId == 0x301F || msgCtx->textId == 0xA || msgCtx->textId == 0xC || msgCtx->textId == 0xCF ||
                 msgCtx->textId == 0x21C || msgCtx->textId == 9 || msgCtx->textId == 0x4078 ||

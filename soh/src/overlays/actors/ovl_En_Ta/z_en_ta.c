@@ -577,22 +577,30 @@ void func_80B15034(EnTa* this, PlayState* play) {
     this->unk_2E0 |= 1;
 }
 
-s32 func_80B150AC(EnTa* this, PlayState* play, s32 idx) {
-    Player* player = GET_PLAYER(play);
-    Actor* interactRangeActor;
+// Whoever holds this cucco, however far from Talon they stand.
+static Player* EnTa_GetCuccoHolder(PlayState* play, Actor* cucco) {
+    Actor* playerActor;
 
-    if (player->stateFlags1 & PLAYER_STATE1_CARRYING_ACTOR) {
-        interactRangeActor = player->interactRangeActor;
-        if (interactRangeActor != NULL && interactRangeActor->id == ACTOR_EN_NIW &&
-            interactRangeActor == &this->superCuccos[idx]->actor) {
-            return true;
+    if (cucco == NULL) {
+        return NULL;
+    }
+    for (playerActor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; playerActor != NULL;
+         playerActor = playerActor->next) {
+        if ((playerActor->id == ACTOR_PLAYER) && (playerActor->update != NULL) &&
+            (((Player*)playerActor)->stateFlags1 & PLAYER_STATE1_CARRYING_ACTOR) &&
+            (((Player*)playerActor)->interactRangeActor == cucco)) {
+            return (Player*)playerActor;
         }
     }
-    return false;
+    return NULL;
+}
+
+s32 func_80B150AC(EnTa* this, PlayState* play, s32 idx) {
+    return EnTa_GetCuccoHolder(play, &this->superCuccos[idx]->actor) != NULL;
 }
 
 void func_80B15100(EnTa* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player;
 
     if ((Message_GetState(&play->msgCtx) == TEXT_STATE_EVENT) && Message_ShouldAdvance(play)) {
         s32 unk_2CA;
@@ -603,19 +611,18 @@ void func_80B15100(EnTa* this, PlayState* play) {
         this->unk_2E0 &= ~0x10;
         Message_CloseTextbox(play);
         unk_2CA = this->unk_2CA;
+        player = EnTa_GetCuccoHolder(play, &this->superCuccos[unk_2CA]->actor);
         this->actionFunc = EnTa_RunCuccoGame;
         this->superCuccos[unk_2CA]->actor.gravity = 0.1f;
         this->superCuccos[unk_2CA]->actor.velocity.y = 0.0f;
         this->superCuccos[unk_2CA]->actor.speedXZ = 0.0f;
         this->superCuccos[unk_2CA]->actor.parent = NULL;
 
-        if (player->interactRangeActor == &this->superCuccos[unk_2CA]->actor) {
+        if (player != NULL) {
             player->interactRangeActor = NULL;
-        }
-        if (player->heldActor == &this->superCuccos[unk_2CA]->actor) {
             player->heldActor = NULL;
+            player->stateFlags1 &= ~PLAYER_STATE1_CARRYING_ACTOR;
         }
-        player->stateFlags1 &= ~PLAYER_STATE1_CARRYING_ACTOR;
         this->superCuccos[unk_2CA] = NULL;
     }
     this->unk_2E0 |= 1;

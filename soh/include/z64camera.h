@@ -10,7 +10,11 @@
 #define CAM_STAT_ACTIVE     7
 #define CAM_STAT_UNK100     0x100
 
-#define NUM_CAMS 4
+// Vanilla: 4 (main + 3 sub cameras). Local multiplayer split-screen permanently uses up to 3 sub cameras
+// (players 2-4), which left no slots for cutscene/one-point cameras in 4-player mode: Play_CreateSubCamera
+// returned SUBCAM_NONE (-1 == SUBCAM_ACTIVE), so cutscenes drove and then cleared the main camera.
+// 7 = main + 3 split-screen + the vanilla 3 cutscene cameras.
+#define NUM_CAMS 7
 #define MAIN_CAM 0
 #define SUBCAM_FIRST 1
 #define SUBCAM_FREE 0

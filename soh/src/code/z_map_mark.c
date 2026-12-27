@@ -209,6 +209,54 @@ void MapMark_DrawForDungeon(PlayState* play) {
     CLOSE_DISPS(play->state.gfxCtx);
 }
 
+/** Chests and the boss on the small shared map; `left` and `top` are the map's corner on the screen. */
+void MapMark_DrawShared(PlayState* play, s32 room, f32 left, f32 top, f32 scale) {
+    u16 dungeon = gSaveContext.mapIndex;
+    s32 mirrored = CVarGetInteger(CVAR_ENHANCEMENT("MirroredWorld"), 0);
+    MapMarkIconData* iconData;
+    s32 i;
+
+    if ((sLoadedMarkDataTable == NULL) || (gMapData == NULL) ||
+        (room < 0) || (room >= gMapData->dgnMinimapCount[dungeon])) {
+        return;
+    }
+
+    OPEN_DISPS(play->state.gfxCtx);
+
+    gDPPipeSync(OVERLAY_DISP++);
+    gDPSetTextureLUT(OVERLAY_DISP++, G_TT_NONE);
+    gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255, play->interfaceCtx.minimapAlpha);
+    gDPSetEnvColor(OVERLAY_DISP++, 0, 0, 0, play->interfaceCtx.minimapAlpha);
+
+    for (iconData = &sLoadedMarkDataTable[dungeon][room][0];
+         iconData->markType != MAP_MARK_NONE; iconData++) {
+        MapMarkInfo* markInfo = &sMapMarkInfoTable[iconData->markType];
+
+        for (i = 0; i < iconData->count; i++) {
+            MapMarkPoint* point = &iconData->points[i];
+            f32 size = markInfo->textureWidth * scale;
+            f32 x;
+            f32 y;
+
+            if ((iconData->markType == MAP_MARK_CHEST) && Flags_GetTreasure(play, point->chestFlag)) {
+                continue;
+            }
+            x = left + (mirrored ? (96 - point->x - (s32)markInfo->textureWidth) : point->x) * scale;
+            y = top + point->y * scale;
+
+            gDPPipeSync(OVERLAY_DISP++);
+            gDPLoadTextureBlock(OVERLAY_DISP++, markInfo->texture, markInfo->imageFormat, G_IM_SIZ_MARK,
+                                markInfo->textureWidth, markInfo->textureHeight, 0, G_TX_NOMIRROR | G_TX_WRAP,
+                                G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD);
+            gSPWideTextureRectangle(OVERLAY_DISP++, (s32)(x * 4.0f), (s32)(y * 4.0f), (s32)((x + size) * 4.0f),
+                                    (s32)((y + size) * 4.0f), G_TX_RENDERTILE, 0, 0, (s32)(1024.0f / scale),
+                                    (s32)(1024.0f / scale));
+        }
+    }
+
+    CLOSE_DISPS(play->state.gfxCtx);
+}
+
 void MapMark_Draw(PlayState* play) {
     switch (play->sceneNum) {
         case SCENE_DEKU_TREE:

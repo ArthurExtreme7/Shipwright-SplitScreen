@@ -184,7 +184,7 @@ void func_80B86CA8(ItemShield* this, PlayState* play) {
 
 void func_80B86F68(ItemShield* this, PlayState* play) {
     s32 pad;
-    Player* player = GET_PLAYER(play);
+    Player* player = Player_GetOwnerForActor(play, &this->actor);
     MtxF* shield = &player->shieldMf;
 
     this->actor.world.pos.x = shield->xw;

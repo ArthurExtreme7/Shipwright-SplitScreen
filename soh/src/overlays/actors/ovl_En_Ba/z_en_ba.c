@@ -453,7 +453,7 @@ void EnBa_Update(Actor* thisx, PlayState* play) {
 
     if ((this->actor.params < EN_BA_DEAD_BLOB) && (this->collider.base.acFlags & 2)) {
         this->collider.base.acFlags &= ~2;
-        this->actor.colChkInfo.health--;
+        this->actor.colChkInfo.health -= Actor_ScaleDamage(&this->actor, 1);
         if (this->actor.colChkInfo.health == 0) {
             func_809B75A0(this, play);
             GameInteractor_ExecuteOnEnemyDefeat(&this->actor);

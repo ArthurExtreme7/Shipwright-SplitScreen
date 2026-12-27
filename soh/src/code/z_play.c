@@ -47,6 +47,7 @@ void Actor_Draw(PlayState* play, Actor* actor);
 #define LOCAL_MP_SPLITSCREEN_AGGRESSIVE_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.SplitScreenAggressiveMode")
 #define LOCAL_MP_TELEPORT_TARGET_PORT_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.TeleportTargetPlayer")
 #define LOCAL_MP_TELEPORT_REQUEST_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.TeleportAllToSelectedRequest")
+#define LOCAL_MP_SOLO_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.SoloPlayer3")
 #define LOCAL_MP_SECONDARY_AREA_LOAD_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.SecondaryPlayersLoadAreas")
 #define LOCAL_MP_SPLITSCREEN_FOV_BOOST_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.SplitScreenFovBoost")
 
@@ -75,14 +76,208 @@ static u8 sLocalMPSplitCamSeparated[NUM_CAMS];
 static u16 sMergedStartPrevCur = 0;
 static s32 sLocalMPLastTeleportRequest = 0;
 static s32 sLocalMPLastMainRoom = -1;
+static s32 sLocalMPCrawlPort = 0; // who leads the party through a crawlspace
 static s32 sLocalMPLastMainScene = -1;
-static bool sLocalMPPlayer1CrawlspacePending = false;
 
 static void LocalMP_DrawDebugMarkers(PlayState* play);
+
+#define LOCAL_MP_MESSAGE_OWNER_FLAGS                                                                 \
+    (PLAYER_STATE1_TALKING | PLAYER_STATE1_GETTING_ITEM | PLAYER_STATE1_IN_ITEM_CS)
+
+// The pad that controls textboxes: the one held by whoever is talking / being shown an item. When nobody owns the
+// text (cutscenes, signs of the times) everybody may advance it, so no one is stuck waiting for player 1.
+s32 gLocalMPOcarinaPadIndex = 0;
+
+// Actors hold the players still for a scene and release them afterwards. With several players around the one responsible
+// can miss its cue. Nobody should have to reset the game for that: let go when a hold leads nowhere.
+static void LocalMP_ReleaseForgottenPlayers(PlayState* play) {
+    static s32 sHeldFrames = 0;
+    Actor* actor;
+    s32 players = 0;
+    s32 held = 0;
+
+    for (actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; actor != NULL; actor = actor->next) {
+        if ((actor->id == ACTOR_PLAYER) && (actor->update != NULL)) {
+            players++;
+            held += (((Player*)actor)->csAction == 8);
+        }
+    }
+
+    if ((players < 2) || (held == 0) || (play->csCtx.state != CS_STATE_IDLE) || (play->msgCtx.msgMode != 0) ||
+        (play->pauseCtx.state != 0) || (play->transitionTrigger != TRANS_TRIGGER_OFF) ||
+        (play->transitionMode != TRANS_MODE_OFF) || (play->gameOverCtx.state != GAMEOVER_INACTIVE) ||
+        (play->actorCtx.actorLists[ACTORCAT_BOSS].head != NULL)) {
+        sHeldFrames = 0;
+        return;
+    }
+
+    sHeldFrames++;
+    // 15 seconds in the normal view, 40 in front of a scene camera.
+    if (sHeldFrames < ((play->activeCamera == MAIN_CAM) ? 300 : 800)) {
+        return;
+    }
+    sHeldFrames = 0;
+    if (play->activeCamera != MAIN_CAM) {
+        OnePointCutscene_EndCutscene(play, SUBCAM_ACTIVE);
+    }
+    Player_SetCsActionWithHaltedActors(play, NULL, 7);
+}
+
+static void LocalMP_UpdateOcarinaPad(PlayState* play) {
+    Actor* actor;
+
+    gLocalMPOcarinaPadIndex = 0;
+    for (actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; actor != NULL; actor = actor->next) {
+        Player* player = (Player*)actor;
+
+        if ((actor->id == ACTOR_PLAYER) && (actor->update != NULL) && (player->controllerPort >= 1) &&
+            (player->controllerPort <= 4) && (player->stateFlags2 & PLAYER_STATE2_OCARINA_PLAYING)) {
+            gLocalMPOcarinaPadIndex = player->controllerPort - 1;
+            break;
+        }
+    }
+}
+
+Input* LocalMP_GetMessageInput(PlayState* play) {
+    static Input sMerged;
+    Actor* actor;
+    s32 ownedPorts = 0;
+    s32 pass;
+
+    if (LocalMP_GetPlayerCount() <= 1) {
+        return &play->state.input[0];
+    }
+
+    for (pass = 0; (pass < 3) && (ownedPorts == 0); pass++) {
+        if ((pass == 2) && (LocalMP_GetMinigamePlayer(play) != NULL)) {
+            ownedPorts = 1 << (LocalMP_GetMinigamePlayer(play)->controllerPort - 1);
+            break;
+        }
+
+        for (actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; actor != NULL; actor = actor->next) {
+            Player* player = (Player*)actor;
+
+            if ((actor->id != ACTOR_PLAYER) || (actor->update == NULL) || (player->controllerPort < 1) ||
+                (player->controllerPort > 4)) {
+                continue;
+            }
+            if ((pass == 2) || ((pass == 0) && (player->stateFlags1 & PLAYER_STATE1_TALKING)) ||
+                ((pass == 1) && ((player->stateFlags1 & LOCAL_MP_MESSAGE_OWNER_FLAGS) ||
+                                 (player->stateFlags2 & PLAYER_STATE2_OCARINA_PLAYING)))) {
+                ownedPorts |= 1 << (player->controllerPort - 1);
+            }
+        }
+    }
+    if (ownedPorts == 0) {
+        ownedPorts = 1;
+    }
+
+    memset(&sMerged, 0, sizeof(sMerged));
+    for (pass = 0; pass < 4; pass++) {
+        Input* input = &play->state.input[LocalMP_GetInputIndex(pass)];
+
+        if (!(ownedPorts & (1 << pass))) {
+            continue;
+        }
+        sMerged.cur.button |= input->cur.button;
+        sMerged.press.button |= input->press.button;
+        sMerged.rel.button |= input->rel.button;
+        if (ABS(input->rel.stick_x) > ABS(sMerged.rel.stick_x)) {
+            sMerged.rel.stick_x = input->rel.stick_x;
+            sMerged.cur.stick_x = input->cur.stick_x;
+        }
+        if (ABS(input->rel.stick_y) > ABS(sMerged.rel.stick_y)) {
+            sMerged.rel.stick_y = input->rel.stick_y;
+            sMerged.cur.stick_y = input->cur.stick_y;
+        }
+    }
+    return &sMerged;
+}
+
+// There is only one textbox, so a second conversation has to wait for the first to end.
+s32 LocalMP_IsAnotherPlayerTalking(PlayState* play, Player* player) {
+    Actor* actor;
+
+    for (actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; actor != NULL; actor = actor->next) {
+        Player* other = (Player*)actor;
+
+        if ((actor->id == ACTOR_PLAYER) && (actor->update != NULL) && (other != player) &&
+            ((other->stateFlags1 & PLAYER_STATE1_TALKING) || (actor->flags & ACTOR_FLAG_TALK) ||
+             ((play->msgCtx.msgMode != MSGMODE_NONE) && (other->stateFlags1 & LOCAL_MP_MESSAGE_OWNER_FLAGS)))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Debug mode: the only view is player 3's and the first controller plays them, while player 1 just stands wherever the
+ * party came in. Everything that only works because player 1 happens to be around shows up this way.
+ * Returns 3 while it is on, otherwise 0.
+ */
+s32 LocalMP_GetSoloPort(void) {
+    return (!CVarGetInteger(LOCAL_MP_DISABLED_CVAR, 0) && CVarGetInteger(LOCAL_MP_SOLO_CVAR, 0)) ? 3 : 0;
+}
+
+/** Whose view things belong to that exist only once (the A button, the target arrow, the light of the floor...). */
+s32 LocalMP_GetLeaderPort(void) {
+    s32 soloPort = LocalMP_GetSoloPort();
+
+    return (soloPort != 0) ? soloPort : 1;
+}
+
+Player* LocalMP_GetLeader(PlayState* play) {
+    Player* leader = (LocalMP_GetSoloPort() != 0) ? LocalMP_FindPlayerByPort(play, LocalMP_GetSoloPort()) : NULL;
+
+    return (leader != NULL) ? leader : GET_PLAYER(play);
+}
+
+/** Whether a controller takes part. */
+s32 LocalMP_IsPortActive(s32 controllerPort) {
+    s32 soloPort = LocalMP_GetSoloPort();
+
+    if (soloPort != 0) {
+        return (controllerPort == 1) || (controllerPort == soloPort);
+    }
+    return (controllerPort >= 1) && (controllerPort <= LocalMP_GetPlayerCount());
+}
+
+s32 LocalMP_IsHudPortHidden(s32 controllerPort) {
+    return (LocalMP_GetSoloPort() != 0) && (controllerPort != LocalMP_GetSoloPort());
+}
+
+/** Whether players 2-4 may open the way into other rooms and areas on their own. */
+s32 LocalMP_CanEveryoneLoadAreas(void) {
+    return !CVarGetInteger(LOCAL_MP_DISABLED_CVAR, 0) &&
+           ((LocalMP_GetSoloPort() != 0) || CVarGetInteger(LOCAL_MP_SECONDARY_AREA_LOAD_CVAR, 1));
+}
+
+/** Debug mode: hands the first controller to the player on screen. Menus keep listening to it as usual. */
+void LocalMP_RemapSoloPads(OSContPad* pads) {
+    s32 soloPort = LocalMP_GetSoloPort();
+    PlayState* play = gPlayState;
+
+    if ((soloPort == 0) || (play == NULL) || (gSaveContext.gameMode != GAMEMODE_NORMAL) ||
+        (LocalMP_FindPlayerByPort(play, soloPort) == NULL)) {
+        return;
+    }
+    pads[soloPort - 1] = pads[0];
+    if ((play->pauseCtx.state == 0) && (play->pauseCtx.debugState == 0) && (play->csCtx.state == CS_STATE_IDLE) &&
+        (play->gameOverCtx.state == GAMEOVER_INACTIVE)) {
+        OSContPad idle = { 0 };
+
+        idle.err_no = pads[0].err_no;
+        idle.button = pads[0].button & BTN_START;
+        pads[0] = idle;
+    }
+}
 
 static s32 LocalMP_GetDesiredPlayerCount(void) {
     if (CVarGetInteger(LOCAL_MP_DISABLED_CVAR, 0)) {
         return 1;
+    }
+    if (LocalMP_GetSoloPort() != 0) {
+        return LocalMP_GetSoloPort();
     }
 
     s32 desiredPlayers = CVarGetInteger(LOCAL_MP_PLAYER_COUNT_CVAR, 2);
@@ -96,7 +291,7 @@ static s32 LocalMP_GetDesiredPlayerCount(void) {
     return desiredPlayers;
 }
 
-static Player* LocalMP_FindPlayerByPort(PlayState* play, s32 controllerPort) {
+Player* LocalMP_FindPlayerByPort(PlayState* play, s32 controllerPort) {
     Actor* actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head;
 
     while (actor != NULL) {
@@ -114,80 +309,233 @@ static Player* LocalMP_FindPlayerByPort(PlayState* play, s32 controllerPort) {
     return NULL;
 }
 
+s32 LocalMP_GetPlayerCount(void) {
+    return CVarGetInteger(LOCAL_MP_DISABLED_CVAR, 0) ? 1 : LocalMP_GetDesiredPlayerCount();
+}
+
+// Games one player pays for and the others watch (the shooting gallery, the fishing pond). The port is kept after the
+// game ends, because its last frames still must not touch anybody else.
+static s32 sMinigamePort = 0;
+static s32 sMinigameActive = false;
+
+void LocalMP_SetMinigamePlayer(Player* player) {
+    sMinigamePort = player->controllerPort;
+    sMinigameActive = true;
+}
+
+void LocalMP_EndMinigame(void) {
+    sMinigameActive = false;
+}
+
+// Whoever plays right now, or NULL between games.
+Player* LocalMP_GetMinigamePlayer(PlayState* play) {
+    return sMinigameActive ? LocalMP_FindPlayerByPort(play, sMinigamePort) : NULL;
+}
+
+s32 LocalMP_IsMinigameSpectator(Player* player) {
+    return (sMinigamePort != 0) && (player->controllerPort != sMinigamePort);
+}
+
+// Shows one player something else than their own camera, in their viewport only. Has to be renewed every frame.
+static s32 sHeldViewPort = 0;
+static u32 sHeldViewFrame = 0;
+static Vec3f sHeldViewAt;
+static Vec3f sHeldViewEye;
+
+void LocalMP_HoldPlayerView(PlayState* play, Player* player, Vec3f* at, Vec3f* eye) {
+    sHeldViewPort = player->controllerPort;
+    sHeldViewFrame = play->gameplayFrames;
+    sHeldViewAt = *at;
+    sHeldViewEye = *eye;
+}
+
+static bool LocalMP_IsViewHeld(PlayState* play, Camera* camera) {
+    return (sHeldViewPort != 0) && (camera->player != NULL) && (camera->player->controllerPort == sHeldViewPort) &&
+           ((u32)(play->gameplayFrames - sHeldViewFrame) <= 1);
+}
+
+/**
+ * The player who takes the party through a crawlspace when only player 1 normally loads areas: whoever is inside one,
+ * player 1 first. NULL when nobody crawls.
+ */
+Player* LocalMP_GetCrawlingPlayer(PlayState* play) {
+    s32 port;
+
+    for (port = 1; port <= 4; port++) {
+        Player* player = LocalMP_FindPlayerByPort(play, port);
+
+        if ((player != NULL) && (player->actor.update != NULL) && (player->stateFlags2 & PLAYER_STATE2_CRAWLING)) {
+            return player;
+        }
+    }
+    return NULL;
+}
+
 static void LocalMP_TeleportPlayersToPlayer1(PlayState* play, Player* player1) {
     Actor* actor;
-    Vec3f targetPos;
-    s16 targetYaw;
-    s32 targetRoom;
 
     if ((player1 == NULL) || (player1->actor.update == NULL)) {
         return;
     }
 
-    targetPos = player1->actor.world.pos;
-    targetYaw = player1->actor.shape.rot.y;
-    targetRoom = player1->actor.room;
-
     actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head;
     while (actor != NULL) {
         if ((actor->id == ACTOR_PLAYER) && (actor->update != NULL) && (actor != &player1->actor)) {
-            Player* player = (Player*)actor;
-
-            actor->world.pos = targetPos;
-            actor->home.pos = targetPos;
-            actor->prevPos = targetPos;
-            actor->shape.rot.y = targetYaw;
-            actor->world.rot.y = targetYaw;
-            actor->velocity.x = 0.0f;
-            actor->velocity.y = 0.0f;
-            actor->velocity.z = 0.0f;
-            actor->speedXZ = 0.0f;
-            actor->room = targetRoom;
-            player->yaw = targetYaw;
-            player->linearVelocity = 0.0f;
-            player->pushedSpeed = 0.0f;
-            player->fallStartHeight = targetPos.y;
+            LocalMP_RespawnPlayerAtPlayer1(play, (Player*)actor);
         }
         actor = actor->next;
     }
 }
 
-// Called by the player actor when Player 1 starts entering a crawlspace.
-void LocalMP_NotifyPlayer1CrawlspaceEntered(void) {
-    sLocalMPPlayer1CrawlspacePending = true;
+// Grotto holes take whoever stands on them. Keep secondary players' spawn/teleport spots clear of them.
+#define LOCAL_MP_GROTTO_CLEARANCE 45.0f
+
+static Actor* LocalMP_FindGrottoHoleNear(PlayState* play, Vec3f* pos, f32 range) {
+    Actor* actor;
+
+    for (actor = play->actorCtx.actorLists[ACTORCAT_ITEMACTION].head; actor != NULL; actor = actor->next) {
+        if ((actor->id == ACTOR_DOOR_ANA) && (actor->update != NULL) &&
+            (Math_Vec3f_DistXZ(&actor->world.pos, pos) < range) && (fabsf(actor->world.pos.y - pos->y) < 60.0f)) {
+            return actor;
+        }
+    }
+    return NULL;
 }
 
-// Teleports all other players to Player 1 once he has fully finished crawling
-// through a crawlspace (or after the resulting transition has completed).
-// This runs regardless of the "Secondary Players Load Areas" setting.
-static void LocalMP_HandlePlayer1CrawlspaceTeleport(PlayState* play) {
-    Player* player1;
+// Finds a standing spot next to player 1 for `controllerPort` that is in the open (no wall in between), level with
+// player 1 and not on an exit or void floor. Falls back to player 1's own position.
+static void LocalMP_FindSpotNearPlayer1(PlayState* play, Player* player1, s32 controllerPort, Vec3f* out) {
+    static s16 sAngles[] = { 0x4000, -0x4000, 0x7FFF, 0x2000, -0x2000, 0x6000, -0x6000, 0x0000 };
+    static f32 sDistances[] = { 40.0f, 25.0f };
+    Vec3f base = player1->actor.world.pos;
+    s32 grounded = (player1->actor.bgCheckFlags & 1) && (player1->actor.floorPoly != NULL);
+    s32 d;
+    s32 i;
 
-    if (!sLocalMPPlayer1CrawlspacePending) {
+    *out = base;
+    if (!grounded && !(player1->stateFlags1 & PLAYER_STATE1_IN_WATER)) {
         return;
     }
 
-    if (CVarGetInteger(LOCAL_MP_DISABLED_CVAR, 0) || (LocalMP_GetDesiredPlayerCount() <= 1)) {
-        sLocalMPPlayer1CrawlspacePending = false;
+    for (d = 0; d < ARRAY_COUNT(sDistances); d++) {
+        for (i = 0; i < ARRAY_COUNT(sAngles); i++) {
+            s16 angle = player1->actor.shape.rot.y + sAngles[(i + controllerPort - 2) % ARRAY_COUNT(sAngles)];
+            Vec3f from = { base.x, base.y + 30.0f, base.z };
+            Vec3f to;
+            Vec3f hit;
+            CollisionPoly* poly = NULL;
+            s32 bgId;
+            f32 floorY;
+            Actor* actor;
+            s32 taken = false;
+
+            // Check a bit further out than the spot itself so that nobody is placed inside a wall's margin.
+            to.x = base.x + (Math_SinS(angle) * (sDistances[d] + 20.0f));
+            to.y = from.y;
+            to.z = base.z + (Math_CosS(angle) * (sDistances[d] + 20.0f));
+            if (BgCheck_EntityLineTest1(&play->colCtx, &from, &to, &hit, &poly, true, false, false, true, &bgId)) {
+                continue;
+            }
+
+            to.x = base.x + (Math_SinS(angle) * sDistances[d]);
+            to.z = base.z + (Math_CosS(angle) * sDistances[d]);
+            if (grounded) {
+                floorY = BgCheck_EntityRaycastFloor5(play, &play->colCtx, &poly, &bgId, &player1->actor, &to);
+                if ((floorY <= BGCHECK_Y_MIN) || (fabsf(floorY - base.y) > 25.0f) || (poly == NULL) ||
+                    (SurfaceType_GetSceneExitIndex(&play->colCtx, poly, bgId) != 0) ||
+                    (func_80041EA4(&play->colCtx, poly, bgId) == 5) ||
+                    (func_80041EA4(&play->colCtx, poly, bgId) == 12)) {
+                    continue;
+                }
+                to.y = floorY;
+            } else {
+                to.y = base.y;
+            }
+
+            if (LocalMP_FindGrottoHoleNear(play, &to, LOCAL_MP_GROTTO_CLEARANCE) != NULL) {
+                continue;
+            }
+
+            for (actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; actor != NULL; actor = actor->next) {
+                if ((actor != &player1->actor) && (((Player*)actor)->controllerPort != controllerPort) &&
+                    (Math_Vec3f_DistXZ(&actor->world.pos, &to) < 20.0f)) {
+                    taken = true;
+                }
+            }
+            if (!taken) {
+                *out = to;
+                return;
+            }
+        }
+    }
+}
+
+void LocalMP_RespawnPlayerAtPlayer1(PlayState* play, Player* player) {
+    Player* player1 = LocalMP_FindPlayerByPort(play, 1);
+    Vec3f pos;
+
+    if ((player1 == NULL) || (player1 == player)) {
         return;
     }
 
-    player1 = LocalMP_FindPlayerByPort(play, 1);
-    if ((player1 == NULL) || (player1->actor.update == NULL)) {
+    LocalMP_FindSpotNearPlayer1(play, player1, player->controllerPort, &pos);
+    Player_LocalMPPlaceAt(play, player, &pos, player1->actor.shape.rot.y, player1->actor.room);
+}
+
+/** Brings the whole party to a place: player 1 to the spot itself, the others next to it. */
+void LocalMP_GatherAt(PlayState* play, Vec3f* spot, s16 yaw) {
+    Player* player1 = LocalMP_FindPlayerByPort(play, 1);
+    Vec3f pos;
+    CollisionPoly* poly;
+    s32 bgId;
+    f32 floorY;
+
+    if ((LocalMP_GetPlayerCount() <= 1) || (player1 == NULL)) {
         return;
     }
 
-    // Wait until Player 1 is fully out of the crawlspace and no transition is in progress.
-    if ((player1->stateFlags2 & PLAYER_STATE2_CRAWLING) ||
-        (player1->stateFlags1 & (PLAYER_STATE1_LOADING | PLAYER_STATE1_IN_CUTSCENE)) ||
-        (player1->csAction != 0) || (play->transitionTrigger != TRANS_TRIGGER_OFF) ||
-        (play->roomCtx.status != 0) || Play_InCsMode(play) || (play->pauseCtx.state != 0) ||
-        (play->pauseCtx.debugState != 0)) {
-        return;
-    }
-
+    pos = *spot;
+    pos.y += 50.0f;
+    floorY = BgCheck_EntityRaycastFloor3(&play->colCtx, &poly, &bgId, &pos);
+    pos.y = (floorY > BGCHECK_Y_MIN) ? floorY : spot->y;
+    Player_LocalMPPlaceAt(play, player1, &pos, yaw, player1->actor.room);
     LocalMP_TeleportPlayersToPlayer1(play, player1);
-    sLocalMPPlayer1CrawlspacePending = false;
+}
+
+/** The closest other player who is still on their feet, or NULL. */
+Player* LocalMP_GetStandingPartner(PlayState* play, Player* player) {
+    Actor* actor;
+    Player* best = NULL;
+    f32 bestDist = 0.0f;
+
+    for (actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; actor != NULL; actor = actor->next) {
+        Player* other = (Player*)actor;
+        f32 dist;
+
+        if ((actor->id != ACTOR_PLAYER) || (actor->update == NULL) || (other == player) ||
+            LocalMP_IsHudPortHidden(other->controllerPort) || // nobody plays them
+            (other->stateFlags1 & PLAYER_STATE1_DEAD) || (other->controllerPort < 1) || (other->controllerPort > 4)) {
+            continue;
+        }
+        dist = Math_Vec3f_DistXYZ(&actor->world.pos, &player->actor.world.pos);
+        if ((best == NULL) || (dist < bestDist)) {
+            best = other;
+            bestDist = dist;
+        }
+    }
+    return best;
+}
+
+/** Whether everybody who takes part has entered the current scene. They join one after the other. */
+s32 LocalMP_IsPartyComplete(PlayState* play) {
+    s32 port;
+
+    for (port = 2; port <= LocalMP_GetPlayerCount(); port++) {
+        if (LocalMP_IsPortActive(port) && (LocalMP_FindPlayerByPort(play, port) == NULL)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static void LocalMP_TeleportOthersToPlayer1OnAreaLoad(PlayState* play) {
@@ -212,7 +560,7 @@ static void LocalMP_TeleportOthersToPlayer1OnAreaLoad(PlayState* play) {
     }
 
     // Only teleport if 'Allow Player 2-4 to Load Areas' is DISABLED (0)
-    if (CVarGetInteger(LOCAL_MP_SECONDARY_AREA_LOAD_CVAR, 0)) {
+    if (LocalMP_CanEveryoneLoadAreas()) {
         return;
     }
 
@@ -246,7 +594,7 @@ static void LocalMP_FollowPlayer1AreaLoad(PlayState* play) {
     s32 currentRoom;
 
     if (CVarGetInteger(LOCAL_MP_DISABLED_CVAR, 0) || (LocalMP_GetDesiredPlayerCount() <= 1) ||
-        CVarGetInteger(LOCAL_MP_SECONDARY_AREA_LOAD_CVAR, 0)) {
+        LocalMP_CanEveryoneLoadAreas()) {
         sLocalMPLastMainRoom = -1;
         sLocalMPLastMainScene = play->sceneNum;
         return;
@@ -262,6 +610,41 @@ static void LocalMP_FollowPlayer1AreaLoad(PlayState* play) {
     if (play->sceneNum != sLocalMPLastMainScene) {
         sLocalMPLastMainScene = play->sceneNum;
         sLocalMPLastMainRoom = currentRoom;
+        sLocalMPCrawlPort = 0;
+        return;
+    }
+
+    // Nobody can be brought along into a tunnel: the rest of the party follows once everybody is out of it.
+    if (LocalMP_GetCrawlingPlayer(play) != NULL) {
+        sLocalMPCrawlPort = LocalMP_GetCrawlingPlayer(play)->controllerPort;
+        return;
+    }
+    if (sLocalMPCrawlPort != 0) {
+        Player* leader = LocalMP_FindPlayerByPort(play, sLocalMPCrawlPort);
+
+        if (leader == NULL) {
+            leader = player1;
+        }
+        if ((play->transitionTrigger != TRANS_TRIGGER_OFF) || (play->roomCtx.status != 0) || Play_InCsMode(play) ||
+            (leader->csAction != 0) || (leader->stateFlags1 & (PLAYER_STATE1_LOADING | PLAYER_STATE1_IN_CUTSCENE))) {
+            return;
+        }
+        sLocalMPCrawlPort = 0;
+        if (play->roomCtx.curRoom.num != sLocalMPLastMainRoom) {
+            Actor* actor;
+
+            leader->actor.room = sLocalMPLastMainRoom = play->roomCtx.curRoom.num;
+            for (actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; actor != NULL; actor = actor->next) {
+                Player* other = (Player*)actor;
+
+                if (other != leader) {
+                    Vec3f pos;
+
+                    LocalMP_FindSpotNearPlayer1(play, leader, other->controllerPort, &pos);
+                    Player_LocalMPPlaceAt(play, other, &pos, leader->actor.shape.rot.y, leader->actor.room);
+                }
+            }
+        }
         return;
     }
 
@@ -334,23 +717,8 @@ static void LocalMP_HandleTeleportAllToSelected(PlayState* play) {
 
     actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head;
     while (actor != NULL) {
-        if ((actor->id == ACTOR_PLAYER) && (actor->update != NULL)) {
-            Player* player = (Player*)actor;
-
-            actor->world.pos = targetPos;
-            actor->home.pos = targetPos;
-            actor->prevPos = targetPos;
-            actor->shape.rot.y = targetYaw;
-            actor->world.rot.y = targetYaw;
-            actor->velocity.x = 0.0f;
-            actor->velocity.y = 0.0f;
-            actor->velocity.z = 0.0f;
-            actor->speedXZ = 0.0f;
-            actor->room = targetRoom;
-            player->yaw = targetYaw;
-            player->linearVelocity = 0.0f;
-            player->pushedSpeed = 0.0f;
-            player->fallStartHeight = targetPos.y;
+        if ((actor->id == ACTOR_PLAYER) && (actor->update != NULL) && (actor != &targetPlayer->actor)) {
+            Player_LocalMPPlaceAt(play, (Player*)actor, &targetPos, targetYaw, targetRoom);
         }
 
         actor = actor->next;
@@ -442,11 +810,13 @@ static void LocalMP_ResetSecondaryHealthForPort(s32 controllerPort) {
         return;
     }
 
-    LocalMP_SyncSecondaryHealthCapacityForPort(controllerPort);
-
-    if (*health <= 0) {
+    // Without any health somebody was knocked out when the party left the last area and still needs help. Only
+    // somebody who joins for the first time starts healthy.
+    if ((*healthCapacity < STARTING_HEALTH) && (*health <= 0)) {
         *health = STARTING_HEALTH;
     }
+
+    LocalMP_SyncSecondaryHealthCapacityForPort(controllerPort);
 
     if (*health > *healthCapacity) {
         *health = *healthCapacity;
@@ -454,25 +824,28 @@ static void LocalMP_ResetSecondaryHealthForPort(s32 controllerPort) {
 }
 
 static Player* LocalMP_SpawnPlayer(PlayState* play, Player* mainPlayer, s32 controllerPort) {
-    static Vec3f sSpawnOffsets[] = {
-        { 40.0f, 0.0f, 0.0f },
-        { -40.0f, 0.0f, 40.0f },
-        { 0.0f, 0.0f, -40.0f },
-    };
-    Vec3f spawnOffset;
+    Vec3f spawnPos;
     Actor* actor;
     Player* player;
+
+    bool grottoExit;
 
     if ((mainPlayer == NULL) || (controllerPort < 2) || (controllerPort > 4)) {
         return NULL;
     }
 
-    spawnOffset = sSpawnOffsets[controllerPort - 2];
+    // Player 1 is still jumping out of a grotto: start from the same hole and make the same jump. Placing this player
+    // next to player 1 would put them in mid-air above the hole (FindSpot falls back to player 1's position).
+    grottoExit = Player_IsGrottoExitJump(mainPlayer);
+    if (grottoExit) {
+        spawnPos = mainPlayer->actor.home.pos;
+    } else {
+        LocalMP_FindSpotNearPlayer1(play, mainPlayer, controllerPort, &spawnPos);
+    }
 
-    actor = Actor_Spawn(&play->actorCtx, play, ACTOR_PLAYER, mainPlayer->actor.world.pos.x + spawnOffset.x,
-                        mainPlayer->actor.world.pos.y + spawnOffset.y, mainPlayer->actor.world.pos.z + spawnOffset.z,
-                        mainPlayer->actor.shape.rot.x, mainPlayer->actor.shape.rot.y, mainPlayer->actor.shape.rot.z,
-                        mainPlayer->actor.params | 0x8000);
+    actor = Actor_Spawn(&play->actorCtx, play, ACTOR_PLAYER, spawnPos.x, spawnPos.y, spawnPos.z, 0,
+                        mainPlayer->actor.shape.rot.y, 0,
+                        (PLAYER_START_MODE_IDLE << 8) | (mainPlayer->actor.params & 0xFF) | 0x8000);
 
     if (actor == NULL) {
         return NULL;
@@ -485,8 +858,22 @@ static Player* LocalMP_SpawnPlayer(PlayState* play, Player* mainPlayer, s32 cont
     player->linkedPlayer = mainPlayer;
     LocalMP_ResetSecondaryHealthForPort(controllerPort);
     Magic_InitForPort(controllerPort);
+    Player_RestoreNayrusLove(play, player);
     player->actor.room = (mainPlayer->actor.room >= 0) ? mainPlayer->actor.room : play->roomCtx.curRoom.num;
     player->yaw = mainPlayer->yaw;
+
+    // Safeguard: whoever ends up on (or above) a grotto hole is carried off it the same way player 1 was.
+    if (grottoExit || (LocalMP_FindGrottoHoleNear(play, &spawnPos, 20.0f) != NULL)) {
+        if (!grottoExit) {
+            Actor* hole = LocalMP_FindGrottoHoleNear(play, &spawnPos, 20.0f);
+
+            // Jump away from the hole, in player 1's direction when standing right on its center.
+            if (Math_Vec3f_DistXZ(&hole->world.pos, &spawnPos) > 1.0f) {
+                player->yaw = player->actor.shape.rot.y = Math_Vec3f_Yaw(&hole->world.pos, &spawnPos);
+            }
+        }
+        Player_LocalMPStartGrottoExit(play, player);
+    }
 
     if (controllerPort == 2) {
         player->currentTunic = PLAYER_TUNIC_GORON;
@@ -578,7 +965,7 @@ static void LocalMP_EnsurePlayers(PlayState* play) {
             Player* player = (Player*)actor;
             controllerPort = player->controllerPort;
 
-            if ((controllerPort < 2) || (controllerPort > desiredPlayers) || (controllerPort > 4) ||
+            if ((controllerPort < 2) || !LocalMP_IsPortActive(controllerPort) || (controllerPort > 4) ||
                 seenPorts[controllerPort]) {
                 LocalMP_KillPlayerAndNavi(player);
             } else {
@@ -593,7 +980,7 @@ static void LocalMP_EnsurePlayers(PlayState* play) {
     }
 
     for (controllerPort = 2; controllerPort <= desiredPlayers; controllerPort++) {
-        if (!seenPorts[controllerPort]) {
+        if (!seenPorts[controllerPort] && LocalMP_IsPortActive(controllerPort)) {
             Player* spawned = LocalMP_SpawnPlayer(play, mainPlayer, controllerPort);
 
             if (spawned != NULL) {
@@ -699,7 +1086,8 @@ static s32 LocalMP_UpdateMidpointState(PlayState* play) {
 }
 
 static bool LocalMP_IsSplitScreenEnabled(void) {
-    return !CVarGetInteger(LOCAL_MP_DISABLED_CVAR, 0) && CVarGetInteger(LOCAL_MP_SPLITSCREEN_CVAR, 1);
+    return !CVarGetInteger(LOCAL_MP_DISABLED_CVAR, 0) &&
+           (CVarGetInteger(LOCAL_MP_SPLITSCREEN_CVAR, 1) || (LocalMP_GetSoloPort() != 0));
 }
 
 static bool LocalMP_IsAnyFreeLookEnabled(void) {
@@ -781,12 +1169,25 @@ static void LocalMP_ClearSplitScreenCameras(PlayState* play) {
 
 // Returns true for camera settings driven by P1's item/animation state that should not be forced
 // onto split-screen cameras (those cameras track their own players independently).
+s16 Camera_ChangeSettingFlags(Camera* camera, s16 setting, s16 flags);
+
+// Camera moves that follow data set up by a cutscene. Only the camera they were started on has that data.
+static bool LocalMP_IsCameraSettingScripted(s16 setting) {
+    return (setting == CAM_SET_CS_0) || (setting == CAM_SET_CS_TWISTED_HALLWAY) || (setting == CAM_SET_CS_3) ||
+           (setting == CAM_SET_CS_ATTENTION) || (setting == CAM_SET_CS_C) || (setting == CAM_SET_FREE2) ||
+           (setting == CAM_SET_SCENE_TRANSITION);
+}
+
 static bool LocalMP_IsCameraSettingPlayerAnimation(s16 setting) {
-    return (setting == CAM_SET_TURN_AROUND) ||          // bottle use, first-person item animations
+    return LocalMP_IsCameraSettingScripted(setting) ||  // never to be copied either
+           (setting == CAM_SET_DOOR0) ||                // walking through a door
+           (setting == CAM_SET_DOORC) ||                //
+           (setting == CAM_SET_TURN_AROUND) ||          // bottle use, first-person item animations
            (setting == CAM_SET_SLOW_CHEST_CS) ||        // big-chest opening cutscene
            (setting == CAM_SET_PIVOT_WATER_SURFACE) ||  // swimming/diving
            (setting == CAM_SET_PIVOT_CRAWLSPACE) ||     // crawlspace pivot camera
-           (setting == CAM_SET_CRAWLSPACE);             // crawlspace rail camera
+           (setting == CAM_SET_CRAWLSPACE) ||           // crawlspace rail camera
+           (setting == CAM_SET_HORSE);                  // riding: every rider has their own horse camera
 }
 
 static bool LocalMP_IsCameraSettingStaticLocked(s16 setting) {
@@ -806,8 +1207,58 @@ static bool LocalMP_IsCameraSettingStaticLocked(s16 setting) {
     }
 }
 
+/**
+ * Rooms with painted backgrounds and shops can only be shown through their fixed camera. Other fixed spots (a balcony,
+ * a corner of a village) are shared for as long as everybody is there, so that nobody walks out of the only view.
+ */
+static bool LocalMP_IsMainViewStaticLocked(PlayState* play) {
+    static bool sWasShared = false;
+    Camera* mainCam = play->cameraPtrs[MAIN_CAM];
+    Actor* actor;
+    f32 range;
+
+    if ((mainCam == NULL) || !LocalMP_IsCameraSettingStaticLocked(mainCam->setting)) {
+        sWasShared = false;
+        return false;
+    }
+
+    if ((mainCam->setting != CAM_SET_PIVOT_IN_FRONT) && (mainCam->setting != CAM_SET_PIVOT_CORNER) &&
+        (mainCam->setting != CAM_SET_PIVOT_FROM_SIDE)) {
+        return true;
+    }
+
+    range = sWasShared ? 320.0f : 240.0f;
+    for (actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; actor != NULL; actor = actor->next) {
+        if ((actor->id == ACTOR_PLAYER) && (actor->update != NULL) && (mainCam->player != NULL) &&
+            ((Math_Vec3f_DistXZ(&actor->world.pos, &mainCam->player->actor.world.pos) > range) ||
+             (fabsf(actor->world.pos.y - mainCam->player->actor.world.pos.y) > 60.0f))) {
+            sWasShared = false;
+            return false;
+        }
+    }
+    sWasShared = true;
+    return true;
+}
+
 static bool LocalMP_IsCameraInWater(Camera* camera) {
     return (camera->unk_14C & (0x100 | 0x200)) != 0;
+}
+
+s32 LocalMP_IsSplitCamera(Camera* camera) {
+    s32 i;
+
+    if ((camera == NULL) || (camera->play == NULL)) {
+        return false;
+    }
+
+    for (i = 0; i < ARRAY_COUNT(sLocalMPSplitCamIds); i++) {
+        s16 camId = sLocalMPSplitCamIds[i];
+
+        if ((camId >= SUBCAM_FIRST) && (camId < NUM_CAMS) && (camera->play->cameraPtrs[camId] == camera)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static void LocalMP_SyncSplitCamera(Camera* splitCam, Camera* mainCam, Player* player) {
@@ -817,12 +1268,19 @@ static void LocalMP_SyncSplitCamera(Camera* splitCam, Camera* mainCam, Player* p
 
     if (splitCam->player != player) {
         Camera_InitPlayerSettings(splitCam, player);
+        // Sub cameras start without bit 0x1 (only the main camera gets it at scene init). Without it Camera_Update
+        // never looks up the camera data of the player's floor, so the "look higher / further" areas of a scene never
+        // apply to this player's viewport.
+        splitCam->unk_14C |= 0x1;
 
         // This camera was copied from P1 when it was created. Drop P1's floor-specific
         // background camera data so Camera_Update can pick the correct data for this player.
-        splitCam->camDataIdx = -1;
-        splitCam->prevCamDataIdx = -1;
-        splitCam->nextCamDataIdx = -1;
+        // Painted rooms are nothing without theirs; there it stays until the floor says otherwise.
+        if ((LocalMP_GetSoloPort() == 0) || !LocalMP_IsCameraSettingStaticLocked(splitCam->setting)) {
+            splitCam->camDataIdx = -1;
+            splitCam->prevCamDataIdx = -1;
+            splitCam->nextCamDataIdx = -1;
+        }
         if ((splitCam->thisIdx >= 0) && (splitCam->thisIdx < NUM_CAMS)) {
             sLocalMPSplitCamSeparated[splitCam->thisIdx] = false;
         }
@@ -831,6 +1289,11 @@ static void LocalMP_SyncSplitCamera(Camera* splitCam, Camera* mainCam, Player* p
     // Camera data/settings are player-specific while swimming or underwater. Copying P1's water
     // camera onto the other viewports would shift their cameras whenever P1 enters water.
     if (LocalMP_IsCameraInWater(mainCam) || LocalMP_IsCameraInWater(splitCam)) {
+        return;
+    }
+
+    // Nobody watches player 1 in the debug mode, so there is nothing to stay in step with.
+    if ((LocalMP_GetSoloPort() != 0) && (splitCam->setting != CAM_SET_FREE0)) {
         return;
     }
 
@@ -862,6 +1325,14 @@ static void LocalMP_SyncSplitCamera(Camera* splitCam, Camera* mainCam, Player* p
         }
     }
 
+    // A setting that came from P1's floor camera data (mainCam->camDataIdx != -1) belongs to P1's spot only, and a
+    // split camera following its own floor's data (splitCam->camDataIdx != -1) must keep it: copying either way would
+    // make both cameras flip between the two settings every frame. Only room-wide / actor-forced settings are shared.
+    if ((splitCam->setting != CAM_SET_FREE0) &&
+        ((mainCam->camDataIdx != -1) || (splitCam->camDataIdx != -1))) {
+        return;
+    }
+
     if ((splitCam->setting != mainCam->setting) &&
         !LocalMP_IsCameraSettingPlayerAnimation(mainCam->setting) &&
         !LocalMP_IsCameraSettingPlayerAnimation(splitCam->setting)) {
@@ -871,11 +1342,11 @@ static void LocalMP_SyncSplitCamera(Camera* splitCam, Camera* mainCam, Player* p
     }
 }
 
-static void LocalMP_GetSplitViewport(s32 playerCount, s32 playerIndex, Viewport* viewport) {
+void LocalMP_GetSplitViewport(s32 playerCount, s32 playerIndex, Viewport* viewport) {
     s32 halfWidth = SCREEN_WIDTH / 2;
     s32 halfHeight = SCREEN_HEIGHT / 2;
 
-    if (playerCount <= 1) {
+    if ((playerCount <= 1) || (LocalMP_GetSoloPort() != 0)) {
         viewport->topY = 0;
         viewport->bottomY = SCREEN_HEIGHT;
         viewport->leftX = 0;
@@ -924,9 +1395,36 @@ static void LocalMP_GetSplitViewport(s32 playerCount, s32 playerIndex, Viewport*
     viewport->rightX = ((playerIndex % 2) == 0) ? halfWidth : SCREEN_WIDTH;
 }
 
-static bool LocalMP_IsSplitScreenRenderAllowed(PlayState* play) {
-    Camera* mainCam;
+// Whether something is going on that everybody watches through player 1's camera. Player 1 merely being busy (opening a
+// chest, talking, held in place by an actor, knocked out) is not: the others keep their own view.
+static bool LocalMP_IsSharedScene(PlayState* play) {
+    return (play->csCtx.state != CS_STATE_IDLE) || (play->gameOverCtx.state != GAMEOVER_INACTIVE) ||
+           ((play->cameraPtrs[MAIN_CAM] != NULL) &&
+            LocalMP_IsCameraSettingScripted(play->cameraPtrs[MAIN_CAM]->setting)) ||
+           (GET_PLAYER(play)->stateFlags1 & PLAYER_STATE1_LOADING);
+}
 
+/**
+ * In shops and other places with a fixed camera everybody shares one view; the HUD then goes to the corners of the
+ * screen instead of to viewports that are not there.
+ */
+/**
+ * Fixed spots in the open (the balcony of Link's house, corners of a village) would put everybody into one shared view.
+ * With several viewports each player gets an ordinary camera there. Painted rooms have nothing to look at from
+ * anywhere else, so those keep theirs.
+ */
+s32 LocalMP_WantsFollowCameras(PlayState* play) {
+    return LocalMP_IsSplitScreenEnabled() && (LocalMP_GetPlayerCount() > 1) &&
+           ((play->roomCtx.curRoom.meshHeader == NULL) || (play->roomCtx.curRoom.meshHeader->base.type != 1));
+}
+
+s32 LocalMP_IsHudSplit(void) {
+    return LocalMP_IsSplitScreenEnabled() &&
+           ((gPlayState == NULL) || (LocalMP_GetSoloPort() != 0) || !LocalMP_IsMainViewStaticLocked(gPlayState) ||
+            (gPlayState->pauseCtx.state != 0));
+}
+
+static bool LocalMP_IsSplitScreenRenderAllowed(PlayState* play) {
     if (!LocalMP_IsSplitScreenEnabled()) {
         return false;
     }
@@ -935,7 +1433,7 @@ static bool LocalMP_IsSplitScreenRenderAllowed(PlayState* play) {
         return false;
     }
 
-    if (Play_InCsMode(play)) {
+    if (LocalMP_IsSharedScene(play)) {
         return false;
     }
 
@@ -951,12 +1449,28 @@ static bool LocalMP_IsSplitScreenRenderAllowed(PlayState* play) {
         return false;
     }
 
-    mainCam = play->cameraPtrs[MAIN_CAM];
-    if ((mainCam != NULL) && LocalMP_IsCameraSettingStaticLocked(mainCam->setting)) {
+    // A one-point cutscene or boss camera is running: show it to everyone instead of player 1's parked camera.
+    if (play->activeCamera != MAIN_CAM) {
+        return false;
+    }
+
+    if ((LocalMP_GetSoloPort() == 0) && LocalMP_IsMainViewStaticLocked(play)) {
         return false;
     }
 
     return true;
+}
+
+// Short interruptions (pause, textboxes, one-point cameras) draw a single full view but must not throw away the
+// split cameras: recreating them snaps every view back behind its player afterwards.
+static bool LocalMP_ShouldKeepSplitScreenCameras(PlayState* play) {
+    Camera* mainCam = play->cameraPtrs[MAIN_CAM];
+
+    return LocalMP_IsSplitScreenEnabled() && !gDbgCamEnabled && (mainCam != NULL) &&
+           ((LocalMP_GetSoloPort() != 0) || !LocalMP_IsMainViewStaticLocked(play)) &&
+           (play->csCtx.state == CS_STATE_IDLE) &&
+           (play->transitionTrigger == TRANS_TRIGGER_OFF) &&
+           (LocalMP_GetDesiredPlayerCount() > 1);
 }
 
 static void LocalMP_EnsureSplitScreenCameras(PlayState* play) {
@@ -966,7 +1480,9 @@ static void LocalMP_EnsureSplitScreenCameras(PlayState* play) {
     s32 i;
 
     if (!LocalMP_IsSplitScreenRenderAllowed(play)) {
-        LocalMP_ClearSplitScreenCameras(play);
+        if (!LocalMP_ShouldKeepSplitScreenCameras(play)) {
+            LocalMP_ClearSplitScreenCameras(play);
+        }
         return;
     }
 
@@ -1008,6 +1524,12 @@ static void LocalMP_EnsureSplitScreenCameras(PlayState* play) {
         }
 
         splitCam = play->cameraPtrs[camId];
+        if (createdCamera && LocalMP_IsCameraSettingPlayerAnimation(splitCam->setting)) {
+            // Player 1 happens to be in a door, a crawlspace...: start from an everyday camera instead.
+            splitCam->unk_14A &= ~1;
+            splitCam->setting = CAM_SET_FREE0;
+            Camera_ChangeSettingFlags(splitCam, CAM_SET_NORMAL0, 1);
+        }
 
         LocalMP_SyncSplitCamera(splitCam, mainCam, players[i]);
 
@@ -1032,7 +1554,7 @@ static void LocalMP_EnsureSplitScreenCameras(PlayState* play) {
 static f32 LocalMP_GetSplitScreenFovScale(s32 playerCount) {
     s32 boostPercent;
 
-    if (playerCount < 3) {
+    if ((playerCount < 3) || (LocalMP_GetSoloPort() != 0)) {
         return 1.0f;
     }
 
@@ -1052,111 +1574,18 @@ static void LocalMP_SetViewForCamera(PlayState* play, Camera* camera, Viewport* 
     }
 
     play->view.fovy = camera->fov * LocalMP_GetSplitScreenFovScale(playerCount);
-    func_800AA358(&play->view, &camera->eye, &camera->at, &camera->up);
+    if (LocalMP_IsViewHeld(play, camera)) {
+        Vec3f up = { 0.0f, 1.0f, 0.0f };
+
+        func_800AA358(&play->view, &sHeldViewEye, &sHeldViewAt, &up);
+    } else {
+        func_800AA358(&play->view, &camera->eye, &camera->at, &camera->up);
+    }
     View_SetViewport(&play->view, viewport);
     func_800AA460(&play->view, play->view.fovy, play->view.zNear, play->lightCtx.fogFar);
     func_800AAA50(&play->view, 15);
     // Keep OVERLAY-space world effects (hookshot reticle, lock-on indicators) in the same split viewport.
     func_800AB560(&play->view);
-}
-
-static f32 LocalMP_DotVec3f(const Vec3f* a, const Vec3f* b) {
-    return (a->x * b->x) + (a->y * b->y) + (a->z * b->z);
-}
-
-static void LocalMP_WorldToAudioSpace(const Camera* camera, const Vec3f* worldPos, Vec3f* outAudioPos) {
-    Vec3f forward;
-    Vec3f right;
-    Vec3f up;
-    Vec3f delta;
-    f32 mag;
-
-    if ((camera == NULL) || (worldPos == NULL) || (outAudioPos == NULL)) {
-        if (outAudioPos != NULL) {
-            outAudioPos->x = 0.0f;
-            outAudioPos->y = 0.0f;
-            outAudioPos->z = 0.0f;
-        }
-        return;
-    }
-
-    forward.x = camera->at.x - camera->eye.x;
-    forward.y = camera->at.y - camera->eye.y;
-    forward.z = camera->at.z - camera->eye.z;
-
-    mag = sqrtf(SQ(forward.x) + SQ(forward.y) + SQ(forward.z));
-    if (mag < 0.001f) {
-        forward.x = 0.0f;
-        forward.y = 0.0f;
-        forward.z = 1.0f;
-        mag = 1.0f;
-    }
-
-    forward.x /= mag;
-    forward.y /= mag;
-    forward.z /= mag;
-
-    right.x = (forward.y * camera->up.z) - (forward.z * camera->up.y);
-    right.y = (forward.z * camera->up.x) - (forward.x * camera->up.z);
-    right.z = (forward.x * camera->up.y) - (forward.y * camera->up.x);
-
-    mag = sqrtf(SQ(right.x) + SQ(right.y) + SQ(right.z));
-    if (mag < 0.001f) {
-        Vec3f fallbackUp = { 0.0f, 1.0f, 0.0f };
-
-        if (fabsf(forward.y) > 0.99f) {
-            fallbackUp.x = 1.0f;
-            fallbackUp.y = 0.0f;
-            fallbackUp.z = 0.0f;
-        }
-
-        right.x = (forward.y * fallbackUp.z) - (forward.z * fallbackUp.y);
-        right.y = (forward.z * fallbackUp.x) - (forward.x * fallbackUp.z);
-        right.z = (forward.x * fallbackUp.y) - (forward.y * fallbackUp.x);
-        mag = sqrtf(SQ(right.x) + SQ(right.y) + SQ(right.z));
-    }
-
-    if (mag < 0.001f) {
-        right.x = 1.0f;
-        right.y = 0.0f;
-        right.z = 0.0f;
-        mag = 1.0f;
-    }
-
-    right.x /= mag;
-    right.y /= mag;
-    right.z /= mag;
-
-    up.x = (right.y * forward.z) - (right.z * forward.y);
-    up.y = (right.z * forward.x) - (right.x * forward.z);
-    up.z = (right.x * forward.y) - (right.y * forward.x);
-
-    mag = sqrtf(SQ(up.x) + SQ(up.y) + SQ(up.z));
-    if (mag < 0.001f) {
-        up.x = camera->up.x;
-        up.y = camera->up.y;
-        up.z = camera->up.z;
-        mag = sqrtf(SQ(up.x) + SQ(up.y) + SQ(up.z));
-    }
-
-    if (mag < 0.001f) {
-        up.x = 0.0f;
-        up.y = 1.0f;
-        up.z = 0.0f;
-        mag = 1.0f;
-    }
-
-    up.x /= mag;
-    up.y /= mag;
-    up.z /= mag;
-
-    delta.x = worldPos->x - camera->eye.x;
-    delta.y = worldPos->y - camera->eye.y;
-    delta.z = worldPos->z - camera->eye.z;
-
-    outAudioPos->x = LocalMP_DotVec3f(&delta, &right);
-    outAudioPos->y = LocalMP_DotVec3f(&delta, &up);
-    outAudioPos->z = LocalMP_DotVec3f(&delta, &forward);
 }
 
 static s32 LocalMP_GetClosestPlayerSlotForPos(Player* players[4], s32 playerCount, const Vec3f* worldPos) {
@@ -1187,41 +1616,6 @@ static s32 LocalMP_GetClosestPlayerSlotForPos(Player* players[4], s32 playerCoun
     }
 
     return bestSlot;
-}
-
-static void LocalMP_ProcessActorAudio(PlayState* play, Player* players[4], Camera* cameras[4], s32 playerCount) {
-    ActorListEntry* actorListEntry = &play->actorCtx.actorLists[0];
-    s32 i;
-
-    if ((play == NULL) || (players == NULL) || (cameras == NULL) || (playerCount <= 0)) {
-        return;
-    }
-
-    if (playerCount > 4) {
-        playerCount = 4;
-    }
-
-    for (i = 0; i < ARRAY_COUNT(play->actorCtx.actorLists); i++, actorListEntry++) {
-        Actor* actor = actorListEntry->head;
-        s32 sanity = 0;
-
-        while ((actor != NULL) && (sanity < 2000)) {
-            if ((actor->update != NULL) && (actor->sfx != 0)) {
-                s32 playerSlot = LocalMP_GetClosestPlayerSlotForPos(players, playerCount, &actor->world.pos);
-                Camera* listenerCamera = cameras[playerSlot];
-
-                if (listenerCamera == NULL) {
-                    listenerCamera = cameras[0];
-                }
-
-                LocalMP_WorldToAudioSpace(listenerCamera, &actor->world.pos, &actor->projectedPos);
-                Actor_PlaySfx(actor);
-            }
-
-            actor = actor->next;
-            sanity++;
-        }
-    }
 }
 
 // Split-screen draws every player's viewport in turn. Clear the culling state once so each
@@ -1325,6 +1719,93 @@ static void LocalMP_ResolveViewportRooms(PlayState* play, Player* player, const 
     }
 }
 
+// Per-viewport view-projection matrices from the most recent split-screen draw. Actors' own
+// `projectedPos` is recomputed in every viewport (and overwritten again by split-screen audio), so it
+// only reflects one view; actors that need "is this on a player's screen" can test every viewport here.
+static MtxF sLocalMPViewportViewProjection[4];
+static s32 sLocalMPViewportCount = 0;
+static u32 sLocalMPViewportFrame = 0;
+
+// Projects `worldPos` with the view-projection of split-screen viewport `index`, matching what
+// Actor_Draw would put in `projectedPos`/`projectedW` for that viewport. Returns the number of
+// split-screen viewports drawn last frame (0 when not in split-screen, in which case nothing is projected).
+s32 LocalMP_ProjectToSplitViewport(PlayState* play, s32 index, Vec3f* worldPos, Vec3f* projectedPos,
+                                   f32* projectedW) {
+    // Only trust data from the last frame or two; otherwise split-screen is no longer being drawn.
+    if ((sLocalMPViewportCount <= 0) || ((u32)(play->gameplayFrames - sLocalMPViewportFrame) > 2)) {
+        return 0;
+    }
+
+    if ((index >= 0) && (index < sLocalMPViewportCount) && (worldPos != NULL) && (projectedPos != NULL) &&
+        (projectedW != NULL)) {
+        SkinMatrix_Vec3fMtxFMultXYZW(&sLocalMPViewportViewProjection[index], worldPos, projectedPos, projectedW);
+    }
+
+    return sLocalMPViewportCount;
+}
+
+/** The view-projection of a player's own viewport from the last draw, or NULL when there is no split. */
+MtxF* LocalMP_GetSplitViewProjection(PlayState* play, s32 controllerPort) {
+    if ((controllerPort < 1) || (controllerPort > sLocalMPViewportCount) ||
+        ((u32)(play->gameplayFrames - sLocalMPViewportFrame) > 2)) {
+        return NULL;
+    }
+    return &sLocalMPViewportViewProjection[controllerPort - 1];
+}
+
+/**
+ * Sounds keep a pointer to their actor's `projectedPos` and use it as the position relative to the listener. Every
+ * viewport overwrites it, so after drawing all of them it would be relative to the last player: whatever happens far
+ * away from them is silent, even right next to somebody else. Everything is heard by the player closest to it instead.
+ * This also gives actors that check whether they are in view the player who is there to see them.
+ */
+static void LocalMP_ProjectActorsForClosestPlayers(PlayState* play, Player* players[4], s32 playerCount) {
+    s32 i;
+
+    for (i = 0; i < ARRAY_COUNT(play->actorCtx.actorLists); i++) {
+        Actor* actor;
+
+        for (actor = play->actorCtx.actorLists[i].head; actor != NULL; actor = actor->next) {
+            s32 slot = LocalMP_GetClosestPlayerSlotForPos(players, playerCount, &actor->world.pos);
+
+            SkinMatrix_Vec3fMtxFMultXYZW(&sLocalMPViewportViewProjection[slot], &actor->world.pos,
+                                         &actor->projectedPos, &actor->projectedW);
+            if ((actor->update != NULL) && (actor->sfx != 0)) {
+                Actor_PlaySfx(actor);
+            }
+        }
+    }
+}
+
+/** The sky as seen by the view that is currently set up. */
+static void LocalMP_DrawViewportSky(PlayState* play, bool withEffects) {
+    Lights* lights;
+
+    if (play->skyboxId && (play->skyboxId != SKYBOX_UNSET_1D) && !play->envCtx.skyboxDisabled) {
+        if ((play->skyboxId == SKYBOX_NORMAL_SKY) || (play->skyboxId == SKYBOX_CUTSCENE_MAP)) {
+            SkyboxDraw_Draw(&play->skyboxCtx, play->state.gfxCtx, play->skyboxId, play->envCtx.skyboxBlend,
+                            play->view.eye.x, play->view.eye.y, play->view.eye.z);
+        } else if (play->skyboxCtx.unk_140 == 0) {
+            SkyboxDraw_Draw(&play->skyboxCtx, play->state.gfxCtx, play->skyboxId, 0, play->view.eye.x,
+                            play->view.eye.y, play->view.eye.z);
+        }
+    }
+
+    if (withEffects && !play->envCtx.sunMoonDisabled) {
+        Environment_DrawSunAndMoon(play);
+    }
+
+    Environment_DrawSkyboxFilters(play);
+
+    if (withEffects) {
+        Environment_DrawLightning(play, 0);
+
+        lights = LightContext_NewLights(&play->lightCtx, play->state.gfxCtx);
+        Lights_BindAll(lights, play->lightCtx.listHead, NULL);
+        Lights_Draw(lights, play->state.gfxCtx);
+    }
+}
+
 static bool LocalMP_DrawSplitScreen(PlayState* play) {
     GraphicsContext* __gfxCtx = play->state.gfxCtx;
     Player* players[4];
@@ -1335,7 +1816,6 @@ static bool LocalMP_DrawSplitScreen(PlayState* play) {
     MtxF mainViewProjection = play->viewProjectionMtxF;
     MtxF mainBillboardMtxF = play->billboardMtxF;
     Mtx* mainBillboardMtx = play->billboardMtx;
-    Lights* lights;
     Vec3f sunPos;
     s32 playerCount;
     s32 i;
@@ -1371,38 +1851,12 @@ static bool LocalMP_DrawSplitScreen(PlayState* play) {
         LocalMP_SyncSplitCamera(cameras[i], cameras[0], players[i]);
     }
 
-    if (!aggressiveMode && ((HREG(80) != 10) || (HREG(83) != 0))) {
-        if (play->skyboxId && (play->skyboxId != SKYBOX_UNSET_1D) && !play->envCtx.skyboxDisabled) {
-            if ((play->skyboxId == SKYBOX_NORMAL_SKY) || (play->skyboxId == SKYBOX_CUTSCENE_MAP)) {
-                Environment_UpdateSkybox(play, play->skyboxId, &play->envCtx, &play->skyboxCtx);
-                SkyboxDraw_Draw(&play->skyboxCtx, play->state.gfxCtx, play->skyboxId, play->envCtx.skyboxBlend,
-                                play->view.eye.x, play->view.eye.y, play->view.eye.z);
-            } else if (play->skyboxCtx.unk_140 == 0) {
-                SkyboxDraw_Draw(&play->skyboxCtx, play->state.gfxCtx, play->skyboxId, 0, play->view.eye.x,
-                                play->view.eye.y, play->view.eye.z);
-            }
+    // Only once per frame; the drawing happens in every view.
+    if (!aggressiveMode) {
+        if ((play->skyboxId == SKYBOX_NORMAL_SKY) || (play->skyboxId == SKYBOX_CUTSCENE_MAP)) {
+            Environment_UpdateSkybox(play, play->skyboxId, &play->envCtx, &play->skyboxCtx);
         }
-    }
-
-    if (!aggressiveMode && ((HREG(80) != 10) || (HREG(90) & 2))) {
-        if (!play->envCtx.sunMoonDisabled) {
-            Environment_DrawSunAndMoon(play);
-        }
-    }
-
-    if (!aggressiveMode && ((HREG(80) != 10) || (HREG(90) & 1))) {
-        Environment_DrawSkyboxFilters(play);
-    }
-
-    if (!aggressiveMode && ((HREG(80) != 10) || (HREG(90) & 4))) {
         Environment_UpdateLightningStrike(play);
-        Environment_DrawLightning(play, 0);
-    }
-
-    if (!aggressiveMode && ((HREG(80) != 10) || (HREG(90) & 8))) {
-        lights = LightContext_NewLights(&play->lightCtx, play->state.gfxCtx);
-        Lights_BindAll(lights, play->lightCtx.listHead, NULL);
-        Lights_Draw(lights, play->state.gfxCtx);
     }
 
     Actor_SetSfxUpdatesSuppressed(true);
@@ -1413,9 +1867,18 @@ static bool LocalMP_DrawSplitScreen(PlayState* play) {
         Room viewportCurRoom;
         Room viewportPrevRoom;
         Camera* camera = cameras[i];
-        bool skipSecondaryViewportEffects = performanceMode && (i > 0);
+        bool solo = LocalMP_GetSoloPort() != 0;
+        bool skipSecondaryViewportEffects = performanceMode && (i > 0) && !solo;
         bool skipViewportEffects = skipSecondaryViewportEffects || aggressiveMode;
-        bool drawPlayersOnly = aggressiveMode && (i > 0);
+        bool drawPlayersOnly = aggressiveMode && (i > 0) && !solo;
+
+        if (solo) {
+            if (players[i]->controllerPort != LocalMP_GetSoloPort()) {
+                continue;
+            }
+            // Painted backgrounds are picked by the active camera.
+            play->activeCamera = camera->thisIdx;
+        }
 
         // Keep frame interpolation history isolated per viewport so higher-FPS interpolation
         // does not cross-match matrices between split-screen players.
@@ -1443,6 +1906,11 @@ static bool LocalMP_DrawSplitScreen(PlayState* play) {
         Matrix_Mult(&play->viewProjectionMtxF, MTXMODE_NEW);
         Matrix_Mult(&play->billboardMtxF, MTXMODE_APPLY);
         Matrix_Get(&play->viewProjectionMtxF);
+        sLocalMPViewportViewProjection[i] = play->viewProjectionMtxF;
+        if (solo) {
+            sLocalMPViewportViewProjection[0] = sLocalMPViewportViewProjection[1] = play->viewProjectionMtxF;
+            sLocalMPViewportViewProjection[2] = sLocalMPViewportViewProjection[3] = play->viewProjectionMtxF;
+        }
         play->billboardMtxF.mf[0][3] = play->billboardMtxF.mf[1][3] = play->billboardMtxF.mf[2][3] =
             play->billboardMtxF.mf[3][0] = play->billboardMtxF.mf[3][1] = play->billboardMtxF.mf[3][2] = 0.0f;
         Matrix_Transpose(&play->billboardMtxF);
@@ -1452,11 +1920,15 @@ static bool LocalMP_DrawSplitScreen(PlayState* play) {
         gSPSegment(POLY_OPA_DISP++, 0x01, play->billboardMtx);
         gSPSegment(POLY_XLU_DISP++, 0x01, play->billboardMtx);
 
-        if (i == 0) {
+        if ((i == 0) || solo) {
             mainView = play->view;
             mainViewProjection = play->viewProjectionMtxF;
             mainBillboardMtxF = play->billboardMtxF;
             mainBillboardMtx = play->billboardMtx;
+        }
+
+        if (!aggressiveMode) {
+            LocalMP_DrawViewportSky(play, !skipViewportEffects);
         }
 
         if ((HREG(80) != 10) || (HREG(84) != 0)) {
@@ -1507,7 +1979,15 @@ static bool LocalMP_DrawSplitScreen(PlayState* play) {
             if (drawPlayersOnly) {
                 LocalMP_DrawPlayerActorsOnly(play);
             } else {
+                s32 anyLensActive = play->actorCtx.lensActive;
+
+                // The Lens of Truth shows its secrets only to who is holding it.
+                play->actorCtx.lensActive = LocalMP_IsLensActiveForPort(solo ? LocalMP_GetSoloPort() : (i + 1));
                 func_800315AC(play, &play->actorCtx, true);
+                play->actorCtx.lensActive = anyLensActive && (LocalMP_IsLensActiveForPort(1) ||
+                                                              LocalMP_IsLensActiveForPort(2) ||
+                                                              LocalMP_IsLensActiveForPort(3) ||
+                                                              LocalMP_IsLensActiveForPort(4));
             }
         }
 
@@ -1527,8 +2007,12 @@ static bool LocalMP_DrawSplitScreen(PlayState* play) {
     play->roomCtx.curRoom = mainCurRoom;
     play->roomCtx.prevRoom = mainPrevRoom;
 
+    play->activeCamera = MAIN_CAM;
+    sLocalMPViewportCount = (LocalMP_GetSoloPort() != 0) ? ARRAY_COUNT(sLocalMPViewportViewProjection) : playerCount;
+    sLocalMPViewportFrame = play->gameplayFrames;
+
     Actor_SetSfxUpdatesSuppressed(false);
-    LocalMP_ProcessActorAudio(play, players, cameras, playerCount);
+    LocalMP_ProjectActorsForClosestPlayers(play, players, playerCount);
 
     play->view = mainView;
     play->viewProjectionMtxF = mainViewProjection;
@@ -2090,6 +2574,13 @@ u8 CheckLACSRewardCount() {
 }
 
 void Play_Init(GameState* thisx) {
+    // Shops block the textbox with this while browsing. If the scene is left meanwhile (another player walked out)
+    // nobody would ever unblock it again.
+    YREG(31) = 0;
+    sMinigamePort = 0;
+    sMinigameActive = false;
+    sHeldViewPort = 0;
+
     PlayState* play = (PlayState*)thisx;
     GraphicsContext* gfxCtx = play->state.gfxCtx;
     uintptr_t zAlloc;
@@ -2185,7 +2676,7 @@ void Play_Init(GameState* thisx) {
     Cutscene_HandleConditionalTriggers(play);
 
     if (gSaveContext.gameMode != GAMEMODE_NORMAL || gSaveContext.cutsceneIndex >= 0xFFF0) {
-        gSaveContext.nayrusLoveTimer = 0;
+        Magic_EndAllNayrusLove(0);
         Magic_Reset(play);
         gSaveContext.sceneSetupIndex = SCENE_LAYER_CUTSCENE_FIRST + (gSaveContext.cutsceneIndex & 0xF);
     } else if (!LINK_IS_ADULT && IS_DAY) {
@@ -2464,6 +2955,9 @@ void Play_Update(PlayState* play) {
     gSegments[4] = VIRTUAL_TO_PHYSICAL(play->objectCtx.status[play->objectCtx.mainKeepIndex].segment);
     gSegments[5] = VIRTUAL_TO_PHYSICAL(play->objectCtx.status[play->objectCtx.subKeepIndex].segment);
     gSegments[2] = VIRTUAL_TO_PHYSICAL(play->sceneSegment);
+
+    LocalMP_ReleaseForgottenPlayers(play);
+    LocalMP_UpdateOcarinaPad(play);
 
     if (FrameAdvance_Update(&play->frameAdvCtx, &input[1])) {
         if ((play->transitionMode == TRANS_MODE_OFF) && (play->transitionTrigger != TRANS_TRIGGER_OFF)) {
@@ -2952,7 +3446,6 @@ void Play_Update(PlayState* play) {
                         LocalMP_HandleTeleportAllToSelected(play);
                         Actor_UpdateAll(play, &play->actorCtx);
                         LocalMP_FollowPlayer1AreaLoad(play);
-                        LocalMP_HandlePlayer1CrawlspaceTeleport(play);
                     }
 
                     PLAY_LOG(3643);
@@ -3078,7 +3571,11 @@ void Play_DrawOverlayElements(PlayState* play) {
     }
 
     if (gSaveContext.gameMode == GAMEMODE_NORMAL) {
-        Interface_Draw(play);
+        // The per-view hearts and items make no sense on top of a single full view.
+        if (!LocalMP_IsSplitScreenEnabled() || (LocalMP_GetDesiredPlayerCount() <= 1) ||
+            (play->activeCamera == MAIN_CAM) || (play->pauseCtx.state != 0) || (play->pauseCtx.debugState != 0)) {
+            Interface_Draw(play);
+        }
     }
 
     Message_Draw(play);
@@ -3720,6 +4217,12 @@ void Play_ClearCamera(PlayState* play, s16 camId) {
 
     if (camIdx == MAIN_CAM) {
         osSyncPrintf(VT_COL(RED, WHITE) "camera control: error: never clear camera !!\n" VT_RST);
+        // Clearing the main camera NULLs cameraPtrs[MAIN_CAM] and crashes the next camera call
+        // (e.g. func_800C08AC with a failed SUBCAM_NONE sub camera id). Never do it.
+        return;
+    }
+    if ((camIdx < 0) || (camIdx >= NUM_CAMS)) {
+        return;
     }
 
     for (i = 0; i < ARRAY_COUNT(sLocalMPSplitCamIds); i++) {
@@ -3935,6 +4438,12 @@ void Play_SetupRespawnPoint(PlayState* play, Player* player, s32 respawnMode, s3
     s32 entranceIndex;
     s8 roomIndex;
 
+    // Player 1 comes back here after falling into a void. Other players are put back next to player 1 instead, so
+    // wherever they happen to stand must not become the party's respawn point.
+    if (player->isSecondPlayer && (respawnMode == RESPAWN_MODE_DOWN)) {
+        return;
+    }
+
     if ((play->sceneNum != SCENE_FAIRYS_FOUNTAIN) && (play->sceneNum != SCENE_GROTTOS)) {
         roomIndex = play->roomCtx.curRoom.num;
         entranceIndex = gSaveContext.entranceIndex;
@@ -3974,7 +4483,7 @@ void Play_LoadToLastEntrance(PlayState* play) {
 }
 
 void Play_TriggerRespawn(PlayState* play) {
-    Player* player = Actor_GetClosestPlayer(play, NULL);
+    Player* player = GET_PLAYER(play);
     Play_SetupRespawnPoint(play, player, RESPAWN_MODE_DOWN, 0xDFF);
     Play_LoadToLastEntrance(play);
 }

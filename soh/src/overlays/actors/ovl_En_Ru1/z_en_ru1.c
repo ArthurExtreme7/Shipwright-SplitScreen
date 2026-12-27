@@ -1230,13 +1230,42 @@ void func_80AED600(EnRu1* this) {
     Sfx_PlaySfxAtPos(&this->actor.projectedPos, NA_SE_VO_RT_DISCOVER);
 }
 
-s32 func_80AED624(EnRu1* this, PlayState* play) {
-    s8 curRoomNum = play->roomCtx.curRoom.num;
+// The room Ruto's nearest player is in. The current room is just the one that was loaded last, which can be
+// any player's when everyone can load areas.
+static s8 EnRu1_GetPlayerRoom(PlayState* play) {
+    if (OTRRoom_AreaPersistenceEnabled() && (GET_PLAYER(play)->actor.room >= 0)) {
+        return GET_PLAYER(play)->actor.room;
+    }
+    return play->roomCtx.curRoom.num;
+}
 
-    if (this->roomNum2 != curRoomNum) {
+// Ruto only leaves once every player has been out of her room for a moment.
+static s32 EnRu1_IsLeftAlone(EnRu1* this, PlayState* play) {
+    Actor* actor;
+
+    if (this->roomNum2 == play->roomCtx.curRoom.num) {
+        this->leftAloneTimer = 0;
+        return false;
+    }
+    if (!OTRRoom_AreaPersistenceEnabled()) {
+        return true;
+    }
+
+    for (actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; actor != NULL; actor = actor->next) {
+        if ((actor->id == ACTOR_PLAYER) && (actor->update != NULL) && (actor->room == this->roomNum2)) {
+            this->leftAloneTimer = 0;
+            return false;
+        }
+    }
+
+    return ++this->leftAloneTimer > 20;
+}
+
+s32 func_80AED624(EnRu1* this, PlayState* play) {
+    if (EnRu1_IsLeftAlone(this, play)) {
         Actor_Kill(&this->actor);
         return false;
-    } else if (((this->roomNum1 != curRoomNum) || (this->roomNum2 != curRoomNum)) &&
+    } else if ((this->roomNum1 != this->roomNum2) &&
                (this->actor.yDistToWater > kREG(16) + 50.0f) && (this->action != 33)) {
         this->action = 33;
         this->drawConfig = 2;
@@ -1247,7 +1276,7 @@ s32 func_80AED624(EnRu1* this, PlayState* play) {
 }
 
 void func_80AED6DC(EnRu1* this, PlayState* play) {
-    s8 curRoomNum = play->roomCtx.curRoom.num;
+    s8 curRoomNum = EnRu1_GetPlayerRoom(play);
 
     this->roomNum2 = curRoomNum;
     this->unk_288 = 0.0f;
@@ -1257,7 +1286,7 @@ void func_80AED6F8(PlayState* play) {
     s8 curRoomNum;
 
     if ((!Flags_GetInfTable(INFTABLE_147))) {
-        curRoomNum = play->roomCtx.curRoom.num;
+        curRoomNum = EnRu1_GetPlayerRoom(play);
         if (curRoomNum == 2) {
             Flags_SetInfTable(INFTABLE_147);
         }
@@ -1571,7 +1600,7 @@ void func_80AEE488(EnRu1* this, PlayState* play) {
     s8 curRoomNum;
 
     if (Actor_HasParent(&this->actor, play)) {
-        curRoomNum = play->roomCtx.curRoom.num;
+        curRoomNum = EnRu1_GetPlayerRoom(play);
         this->roomNum3 = curRoomNum;
         this->action = 31;
         func_80AED520(this, play);
@@ -1598,7 +1627,7 @@ void func_80AEE568(EnRu1* this, PlayState* play) {
 
 void func_80AEE628(EnRu1* this, PlayState* play) {
     s32 pad[2];
-    s8 curRoomNum = play->roomCtx.curRoom.num;
+    s8 curRoomNum = EnRu1_GetPlayerRoom(play);
 
     if (EnRu1_IsCsStateIdle(play)) {
         Animation_Change(&this->skelAnime, &gRutoChildSittingAnim, 1.0f, 0,
@@ -1611,7 +1640,7 @@ void func_80AEE628(EnRu1* this, PlayState* play) {
 
 s32 func_80AEE6D0(EnRu1* this, PlayState* play) {
     s32 pad;
-    s8 curRoomNum = play->roomCtx.curRoom.num;
+    s8 curRoomNum = EnRu1_GetPlayerRoom(play);
 
     if (GameInteractor_Should(VB_RUTO_WANT_TO_BE_TOSSED_TO_SAPPHIRE,
                               !Flags_GetInfTable(INFTABLE_RUTO_IN_JJ_WANTS_TO_BE_TOSSED_TO_SAPPHIRE) &&
@@ -2019,7 +2048,7 @@ void func_80AEF890(EnRu1* this, PlayState* play) {
     s8 curRoomNum;
 
     if ((gSaveContext.sceneSetupIndex < 4) && (EnRu1_IsCsStateIdle(play))) {
-        curRoomNum = play->roomCtx.curRoom.num;
+        curRoomNum = EnRu1_GetPlayerRoom(play);
         Flags_SetInfTable(INFTABLE_145);
         Flags_SetSwitch(play, func_80AEADE0(this));
         func_80AEB0EC(this, 1);

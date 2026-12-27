@@ -844,7 +844,7 @@ void BossFd2_CollisionCheck(BossFd2* this, PlayState* play) {
         hurtbox = this->collider.elements[0].info.acHitInfo;
         if (!bossFd->faceExposed) {
             if (hurtbox->toucher.dmgFlags & 0x40000040) {
-                bossFd->actor.colChkInfo.health -= 2;
+                bossFd->actor.colChkInfo.health -= Actor_ScaleDamage(&bossFd->actor, 2);
                 if ((s8)bossFd->actor.colChkInfo.health <= 2) {
                     bossFd->actor.colChkInfo.health = 1;
                 }
@@ -883,7 +883,7 @@ void BossFd2_CollisionCheck(BossFd2* this, PlayState* play) {
                 damage = 0;
             }
             if (((s8)bossFd->actor.colChkInfo.health > 2) || canKill) {
-                bossFd->actor.colChkInfo.health -= damage;
+                bossFd->actor.colChkInfo.health -= Actor_ScaleDamage(&bossFd->actor, damage);
                 osSyncPrintf(VT_FGCOL(GREEN));
                 osSyncPrintf("damage   %d\n", damage);
             }

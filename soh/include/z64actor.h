@@ -81,6 +81,7 @@ typedef struct {
     /* 0x19 */ u8 damageEffect; // Stores what effect should occur when hit by a weapon
     /* 0x1A */ u8 atHitEffect; // Stores what effect should occur when AT connects with an AC
     /* 0x1B */ u8 acHitEffect; // Stores what effect should occur when AC is touched by an AT
+    u16 damageCarry; // Local multiplayer: hundredths of damage the last hits left over (see Actor_ScaleDamage)
 } CollisionCheckInfo; // size = 0x1C
 
 typedef struct {

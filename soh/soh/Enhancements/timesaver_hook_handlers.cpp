@@ -779,6 +779,7 @@ void TimeSaverOnVanillaBehaviorHandler(GIVanillaBehavior id, bool* should, va_li
                     Flags_SetRandomizerInf(flag);
                     gSaveContext.healthAccumulator = MAX_HEALTH;
                     Magic_Fill(gPlayState);
+                    LocalMP_RestoreOtherPlayers(gPlayState, true);
                 }
                 *should = false;
             }

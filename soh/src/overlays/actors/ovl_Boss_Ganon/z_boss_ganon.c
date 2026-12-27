@@ -585,6 +585,7 @@ void BossGanon_IntroCutscene(BossGanon* this, PlayState* play) {
                 this->timers[2] = 110;
                 if (GameInteractor_Should(VB_GANON_HEAL_BEFORE_FIGHT, true)) {
                     gSaveContext.healthAccumulator = MAX_HEALTH;
+                    LocalMP_RestoreOtherPlayers(play, false);
                 }
                 Audio_QueueSeqCmd(NA_BGM_STOP);
             } else {
@@ -801,6 +802,7 @@ void BossGanon_IntroCutscene(BossGanon* this, PlayState* play) {
 
             if (this->csTimer == 25) {
                 gSaveContext.healthAccumulator = MAX_HEALTH;
+                LocalMP_RestoreOtherPlayers(play, false);
             }
 
             if (this->csTimer == 100) {
@@ -1219,6 +1221,7 @@ void BossGanon_SetupTowerCutscene(BossGanon* this, PlayState* play) {
         this->unk_198 = 1;
         gSaveContext.magic = gSaveContext.magicCapacity;
         gSaveContext.health = gSaveContext.healthCapacity;
+        LocalMP_RestoreOtherPlayers(play, true);
     } else {
         this->actionFunc = BossGanon_SetupTowerCutscene;
     }
@@ -2790,7 +2793,7 @@ void BossGanon_UpdateDamage(BossGanon* this, PlayState* play) {
                 }
 
                 if (((s8)this->actor.colChkInfo.health >= 3) || hitWithSword) {
-                    this->actor.colChkInfo.health -= damage;
+                    this->actor.colChkInfo.health -= Actor_ScaleDamage(&this->actor, damage);
                 }
 
                 for (i = 0; i < ARRAY_COUNT(sBossGanonCape->strands); i++) {

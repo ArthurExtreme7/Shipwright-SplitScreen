@@ -222,6 +222,18 @@ typedef struct ShipQuestSaveContextData {
     ShipQuestSpecificSaveContextData data;
 } ShipQuestSaveContextData;
 
+// What players 2-4 own beyond the fields in the save context itself. Only filled while saving and loading.
+typedef struct LocalMPSaveData {
+    s8 magicLevel[2]; // players 3 and 4
+    s8 magic[2];
+    u8 isMagicAcquired[2];
+    u8 isDoubleMagicAcquired[2];
+    u8 p4QuickItem;
+    s16 p4QuickItemSlot;
+    u8 secondSlotItem[4];
+    s16 secondSlotInventorySlot[4];
+} LocalMPSaveData;
+
 typedef struct ShipSaveContextData {
     u16 pendingSale;
     u16 pendingSaleMod;
@@ -233,6 +245,7 @@ typedef struct ShipSaveContextData {
     u8 filenameLanguage;
     //TODO: Move non-rando specific flags to a new sohInf and move the remaining randomizerInf to ShipRandomizerSaveContextData
     u16 randomizerInf[(RAND_INF_MAX + 15) / 16];
+    LocalMPSaveData localMP;
 } ShipSaveContextData;
 
 #pragma endregion

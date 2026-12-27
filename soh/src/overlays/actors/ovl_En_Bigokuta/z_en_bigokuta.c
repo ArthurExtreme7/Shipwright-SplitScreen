@@ -577,8 +577,22 @@ void func_809BDFC8(EnBigokuta* this, PlayState* play) {
     }
 }
 
+/** Whoever touches it, or the player it is busy with. */
+static Player* EnBigokuta_GetTouchingPlayer(EnBigokuta* this, PlayState* play) {
+    Collider* colliders[] = { &this->collider.base, &this->cylinder[0].base, &this->cylinder[1].base };
+    s32 i;
+
+    for (i = 0; i < ARRAY_COUNT(colliders); i++) {
+        if ((colliders[i]->ocFlags1 & OC1_HIT) && (colliders[i]->oc != NULL) &&
+            (colliders[i]->oc->id == ACTOR_PLAYER)) {
+            return (Player*)colliders[i]->oc;
+        }
+    }
+    return GET_PLAYER(play);
+}
+
 void func_809BE058(EnBigokuta* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = EnBigokuta_GetTouchingPlayer(this, play);
     f32 speedXZ;
 
     if (this->unk_196 != 0) {

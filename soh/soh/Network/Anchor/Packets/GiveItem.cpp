@@ -88,6 +88,9 @@ void Anchor::HandlePacket_GiveItem(nlohmann::json payload) {
         gSaveContext.healthCapacity += 0x10 * (heartPieces / 4);
         gSaveContext.health += 0x10 * (heartPieces / 4);
     }
+    if ((gPlayState != nullptr) && (getItemEntry.gid == GID_HEART_CONTAINER || getItemEntry.gid == GID_HEART_PIECE)) {
+        LocalMP_RestoreOtherPlayers(gPlayState, false);
+    }
 
     if (getItemEntry.getItemCategory != ITEM_CATEGORY_JUNK) {
         if (getItemEntry.modIndex == MOD_NONE) {

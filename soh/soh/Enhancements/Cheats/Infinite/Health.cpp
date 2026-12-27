@@ -1,9 +1,14 @@
 #include <libultraship/bridge.h>
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 #include "soh/ShipInit.hpp"
-#include "z64save.h"
 
-extern "C" SaveContext gSaveContext;
+extern "C" {
+#include "z64.h"
+#include "functions.h"
+#include "macros.h"
+extern SaveContext gSaveContext;
+extern PlayState* gPlayState;
+}
 
 #define CVAR_INFINITE_HEALTH_NAME CVAR_CHEAT("InfiniteHealth")
 #define CVAR_INFINITE_HEALTH_DEFAULT 0
@@ -15,6 +20,15 @@ void OnGameFrameUpdateInfiniteHealth() {
     }
 
     gSaveContext.health = gSaveContext.healthCapacity;
+
+    for (s32 port = 2; (port <= 4) && (gPlayState != nullptr); port++) {
+        Player* player = LocalMP_FindPlayerByPort(gPlayState, port);
+
+        // Whoever was knocked out already has to get up the regular way.
+        if (player != nullptr && !(player->stateFlags1 & PLAYER_STATE1_DEAD)) {
+            *Health_GetPtrForPlayer(player) = gSaveContext.healthCapacity;
+        }
+    }
 }
 
 void RegisterInfiniteHealth() {

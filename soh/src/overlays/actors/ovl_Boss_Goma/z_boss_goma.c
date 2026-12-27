@@ -653,6 +653,13 @@ void BossGoma_SetupEncounterState4(BossGoma* this, PlayState* play) {
     player->actor.world.pos.z = 300.0f;
 
     player->actor.world.rot.y = player->actor.shape.rot.y = -0x705C;
+    if ((LocalMP_GetPlayerCount() > 1) && (LocalMP_FindPlayerByPort(play, 1) != NULL)) {
+        // The door shuts now or has just shut: the whole party starts the fight from here, whoever came in first.
+        Vec3f spot = player->actor.world.pos;
+
+        LocalMP_GatherAt(play, &spot, -0x705C);
+        Player_SetCsActionWithHaltedActors(play, &this->actor, 1);
+    }
     this->actor.world.rot.y = Actor_WorldYawTowardActor(&this->actor, &GET_PLAYER(play)->actor) + 0x8000;
 
     // room entrance, closer to room center
@@ -667,6 +674,36 @@ void BossGoma_SetupEncounterState4(BossGoma* this, PlayState* play) {
     this->subCameraAt.z = this->actor.world.pos.z;
 
     Audio_QueueSeqCmd(0x1 << 28 | SEQ_PLAYER_BGM_MAIN << 24 | 0x100FF);
+}
+
+static s32 BossGoma_IsProjectedPosLookingAt(Vec3f* projectedPos) {
+    return (fabsf(projectedPos->x) < 150.0f) && (fabsf(projectedPos->y) < 250.0f) && (projectedPos->z < 800.0f) &&
+           (projectedPos->z > 0.0f);
+}
+
+/**
+ * Whether Gohma is on screen for the "look at Gohma" trigger.
+ * In local multiplayer split-screen, `projectedPos` only holds the last viewport drawn (and is reused for
+ * split-screen audio), so check each player's viewport instead: any player looking at Gohma starts the fight.
+ */
+static s32 BossGoma_IsLookedAt(BossGoma* this, PlayState* play) {
+    Vec3f projectedPos;
+    f32 projectedW;
+    s32 viewportCount = LocalMP_ProjectToSplitViewport(play, 0, &this->actor.world.pos, &projectedPos, &projectedW);
+    s32 i;
+
+    if (viewportCount <= 0) {
+        return BossGoma_IsProjectedPosLookingAt(&this->actor.projectedPos);
+    }
+
+    for (i = 0; i < viewportCount; i++) {
+        LocalMP_ProjectToSplitViewport(play, i, &this->actor.world.pos, &projectedPos, &projectedW);
+        if (BossGoma_IsProjectedPosLookingAt(&projectedPos)) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 /**
@@ -713,6 +750,13 @@ void BossGoma_Encounter(BossGoma* this, PlayState* play) {
             // room entrance
             player->actor.world.pos.x = 150.0f;
             player->actor.world.pos.z = 300.0f;
+            // The door is about to shut: bring in whoever is still in the corridor.
+            if ((LocalMP_GetPlayerCount() > 1) && (LocalMP_FindPlayerByPort(play, 1) != NULL)) {
+                Vec3f spot = player->actor.world.pos;
+
+                LocalMP_GatherAt(play, &spot, -0x705C);
+                Player_SetCsActionWithHaltedActors(play, &this->actor, 8);
+            }
             // near ceiling center
             this->subCameraEye.x = -350.0f;
             this->subCameraEye.y = -310.0f;
@@ -781,8 +825,7 @@ void BossGoma_Encounter(BossGoma* this, PlayState* play) {
             break;
 
         case 3: // wait for the player to look at Gohma
-            if (fabsf(this->actor.projectedPos.x) < 150.0f && fabsf(this->actor.projectedPos.y) < 250.0f &&
-                this->actor.projectedPos.z < 800.0f && this->actor.projectedPos.z > 0.0f) {
+            if (BossGoma_IsLookedAt(this, play)) {
                 this->lookedAtFrames++;
                 Math_ApproachZeroF(&this->actor.speedXZ, 0.5f, 2.0f);
                 Math_ApproachS(&this->actor.world.rot.y,
@@ -1837,7 +1880,7 @@ void BossGoma_UpdateHit(BossGoma* this, PlayState* play) {
                 Audio_PlayActorSound2(&this->actor, NA_SE_EN_GOMA_DAM2);
             } else if (this->actionFunc == BossGoma_FloorStunned &&
                        (damage = CollisionCheck_GetSwordDamage(acHitInfo->toucher.dmgFlags, play)) != 0) {
-                this->actor.colChkInfo.health -= damage;
+                this->actor.colChkInfo.health -= Actor_ScaleDamage(&this->actor, damage);
 
                 if ((s8)this->actor.colChkInfo.health > 0) {
                     Audio_PlayActorSound2(&this->actor, NA_SE_EN_GOMA_DAM1);

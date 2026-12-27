@@ -184,8 +184,8 @@ extern "C" int32_t D_80B41DA8;
 extern "C" int32_t D_80B41DAC;
 
 // z_en_zf
-extern "C" int16_t D_80B4A1B0;
-extern "C" int16_t D_80B4A1B4;
+extern "C" int16_t gEnZfTagRequests[3];
+extern "C" int16_t gEnZfTurns[3];
 
 extern "C" int32_t D_80B5A468;
 extern "C" int32_t D_80B5A494;

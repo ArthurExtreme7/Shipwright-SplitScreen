@@ -19,7 +19,7 @@
 #define LOCAL_MP_SPLITSCREEN_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.SplitScreen")
 
 static s32 Camera_IsLocalMultiplayerEnabled(void) {
-    return !CVarGetInteger(LOCAL_MP_DISABLED_CVAR, 0) && (CVarGetInteger(LOCAL_MP_PLAYER_COUNT_CVAR, 2) > 1);
+    return (LocalMP_GetPlayerCount() > 1);
 }
 
 static s32 Camera_IsSplitScreenEnabled(void) {
@@ -101,6 +101,13 @@ Camera* Camera_ResolvePlayerActionCamera(Camera* camera) {
 
     mainCam = play->cameraPtrs[MAIN_CAM];
     if ((mainCam != NULL) && (mainCam->player == actionPlayer)) {
+        return camera;
+    }
+
+    // Player code asks for the main camera when it means "my camera". Any other camera was picked on purpose
+    // (one-point cutscenes, boss cameras); redirecting those gives the split camera a cutscene setting that
+    // has no data behind it, and the next Camera_Update crashes.
+    if (camera != mainCam) {
         return camera;
     }
 
@@ -597,7 +604,7 @@ s32 Camera_BGCheckInfo(Camera* camera, Vec3f* from, CamColChk* to) {
     Vec3f toPoint;
     Vec3f fromToNorm;
     f32 floorPolyY;
-    CollisionPoly* floorPoly;
+    CollisionPoly* floorPoly = NULL;
     s32 floorBgId = 0;
     VecSph fromToOffset;
 
@@ -629,6 +636,11 @@ s32 Camera_BGCheckInfo(Camera* camera, Vec3f* from, CamColChk* to) {
         to->poly = floorPoly;
         toNewPos.y = floorPolyY + 1.0f;
         to->bgId = floorBgId;
+    }
+
+    if (to->poly == NULL) {
+        // Only with an invalid position; Camera_RecoverInvalid sorts that out.
+        return 0;
     }
 
     to->norm.x = COLPOLY_GET_NORMAL(to->poly->normal.x);
@@ -830,7 +842,14 @@ f32 Camera_GetFloorYLayer(Camera* camera, Vec3f* norm, Vec3f* pos, s32* bgId) {
  * Returns the CameraSettingType of the camera at index `camDataIdx`
  */
 s16 Camera_GetCamDataSetting(Camera* camera, s32 camDataIdx) {
-    return func_80041A4C(&camera->play->colCtx, camDataIdx, BGCHECK_SCENE);
+    s16 setting = func_80041A4C(&camera->play->colCtx, camDataIdx, BGCHECK_SCENE);
+
+    if (((setting == CAM_SET_PIVOT_IN_FRONT) || (setting == CAM_SET_PIVOT_CORNER) ||
+         (setting == CAM_SET_PIVOT_FROM_SIDE)) &&
+        LocalMP_WantsFollowCameras(camera->play)) {
+        return CAM_SET_NORMAL0;
+    }
+    return setting;
 }
 
 /**
@@ -3974,6 +3993,11 @@ s32 Camera_KeepOn2(Camera* camera) {
 /**
  * Talking to an NPC
  */
+// The buttons whoever this camera belongs to just pressed, to skip or end a camera move.
+static u16 Camera_GetPressedButtons(Camera* camera) {
+    return LocalMP_GetPlayerInput(camera->play, camera->player)->press.button;
+}
+
 s32 Camera_KeepOn3(Camera* camera) {
     Vec3f* eye = &camera->eye;
     Vec3f* at = &camera->at;
@@ -4145,14 +4169,14 @@ s32 Camera_KeepOn3(Camera* camera) {
         func_80043B60(camera);
         camera->atLERPStepScale = 0.0f;
 
-        if (camera->xzSpeed > 0.001f || CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_A) ||
-            CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_B) ||
-            CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_CLEFT) ||
-            CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_CDOWN) ||
-            CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_CUP) ||
-            CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_CRIGHT) ||
-            CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_R) ||
-            CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_Z)) {
+        if (camera->xzSpeed > 0.001f || CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_A) ||
+            CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_B) ||
+            CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_CLEFT) ||
+            CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_CDOWN) ||
+            CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_CUP) ||
+            CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_CRIGHT) ||
+            CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_R) ||
+            CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_Z)) {
             camera->unk_14C |= 4;
             camera->unk_14C &= ~8;
         }
@@ -4184,7 +4208,7 @@ s32 Camera_KeepOn4(Camera* camera) {
     KeepOn4_Unk20* unk20 = &keep4->unk_20;
     s32 pad;
     f32 playerHeight;
-    Player* player = GET_PLAYER(camera->play);
+    Player* player = (camera->player != NULL) ? camera->player : GET_PLAYER(camera->play);
     s16 angleCnt;
     s32 i;
 
@@ -4740,7 +4764,9 @@ s32 Camera_Fixed3(Camera* camera) {
         camera->animState++;
     }
 
-    if (BGCAM_JFIFID(sceneCamData) != anim->jfifId) {
+    // SoH: sceneCamData can be NULL (e.g. a split-screen camera whose camDataIdx has no scene camera data).
+    // Vanilla dereferenced it unconditionally here.
+    if (sceneCamData != NULL && BGCAM_JFIFID(sceneCamData) != anim->jfifId) {
         osSyncPrintf("camera: position change %d \n", anim->jfifId);
         anim->jfifId = BGCAM_JFIFID(sceneCamData);
         anim->updDirTimer = 5;
@@ -5021,6 +5047,12 @@ s32 Camera_Subj4(Camera* camera) {
     sCameraInterfaceFlags = subj4->interfaceFlags;
     if (camera->animState == 0) {
         spA4 = Camera_GetCamBgDataUnderPlayer(camera, &spAA);
+        // SoH: also bail if the crawlspace path has too few points (spA4[spAA - 2] below would read out of bounds).
+        if (spA4 == NULL || spAA < 2) {
+            // Not in a crawlspace (any more).
+            Camera_ChangeSetting(camera, CAM_SET_NORMAL0);
+            return false;
+        }
         Camera_Vec3sToVec3f(&anim->unk_00.a, &spA4[1]);
         Camera_Vec3sToVec3f(&sp98, &spA4[spAA - 2]);
 
@@ -5461,14 +5493,14 @@ s32 Camera_Unique3(Camera* camera) {
                 break;
             }
             uniq3->doorParams.timer3 = 5;
-            if (camera->xzSpeed > 0.001f || CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_A) ||
-                CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_B) ||
-                CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_CLEFT) ||
-                CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_CDOWN) ||
-                CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_CUP) ||
-                CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_CRIGHT) ||
-                CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_R) ||
-                CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_Z)) {
+            if (camera->xzSpeed > 0.001f || CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_A) ||
+                CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_B) ||
+                CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_CLEFT) ||
+                CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_CDOWN) ||
+                CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_CUP) ||
+                CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_CRIGHT) ||
+                CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_R) ||
+                CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_Z)) {
                 camera->animState++;
             } else {
                 break;
@@ -5573,14 +5605,14 @@ s32 Camera_Unique0(Camera* camera) {
             anim->initalPos = playerPosRot->pos;
         } else if ((!(player->stateFlags1 & PLAYER_STATE1_IN_CUTSCENE)) &&
                    ((OLib_Vec3fDistXZ(&playerPosRot->pos, &anim->initalPos) >= 10.0f) ||
-                    CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_A) ||
-                    CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_B) ||
-                    CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_CLEFT) ||
-                    CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_CDOWN) ||
-                    CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_CUP) ||
-                    CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_CRIGHT) ||
-                    CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_R) ||
-                    CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_Z))) {
+                    CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_A) ||
+                    CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_B) ||
+                    CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_CLEFT) ||
+                    CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_CDOWN) ||
+                    CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_CUP) ||
+                    CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_CRIGHT) ||
+                    CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_R) ||
+                    CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_Z))) {
             camera->dist = OLib_Vec3fDist(&camera->at, eye);
             camera->posOffset.x = camera->at.x - playerPosRot->pos.x;
             camera->posOffset.y = camera->at.y - playerPosRot->pos.y;
@@ -5600,14 +5632,14 @@ s32 Camera_Unique0(Camera* camera) {
         }
 
         if ((!(player->stateFlags1 & PLAYER_STATE1_IN_CUTSCENE)) &&
-            ((0.001f < camera->xzSpeed) || CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_A) ||
-             CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_B) ||
-             CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_CLEFT) ||
-             CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_CDOWN) ||
-             CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_CUP) ||
-             CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_CRIGHT) ||
-             CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_R) ||
-             CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_Z))) {
+            ((0.001f < camera->xzSpeed) || CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_A) ||
+             CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_B) ||
+             CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_CLEFT) ||
+             CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_CDOWN) ||
+             CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_CUP) ||
+             CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_CRIGHT) ||
+             CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_R) ||
+             CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_Z))) {
             camera->dist = OLib_Vec3fDist(&camera->at, &camera->eye);
             camera->posOffset.x = camera->at.x - playerPosRot->pos.x;
             camera->posOffset.y = camera->at.y - playerPosRot->pos.y;
@@ -6511,14 +6543,14 @@ s32 Camera_Demo3(Camera* camera) {
             sCameraInterfaceFlags = 0x3400;
 
             if (!((anim->animFrame < 0 || camera->xzSpeed > 0.001f ||
-                   CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_A) ||
-                   CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_B) ||
-                   CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_CLEFT) ||
-                   CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_CDOWN) ||
-                   CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_CUP) ||
-                   CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_CRIGHT) ||
-                   CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_R) ||
-                   CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_Z)) &&
+                   CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_A) ||
+                   CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_B) ||
+                   CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_CLEFT) ||
+                   CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_CDOWN) ||
+                   CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_CUP) ||
+                   CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_CRIGHT) ||
+                   CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_R) ||
+                   CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_Z)) &&
                   camera->unk_14C & 8)) {
                 goto skipeyeUpdate;
             }
@@ -7518,14 +7550,14 @@ s32 Camera_Special9(Camera* camera) {
             camera->unk_14C |= (0x400 | 0x10);
             sCameraInterfaceFlags = 0;
 
-            if (camera->xzSpeed > 0.001f || CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_A) ||
-                CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_B) ||
-                CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_CLEFT) ||
-                CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_CDOWN) ||
-                CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_CUP) ||
-                CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_CRIGHT) ||
-                CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_R) ||
-                CHECK_BTN_ALL(D_8015BD7C->state.input[0].press.button, BTN_Z) || params->interfaceFlags & 0x8) {
+            if (camera->xzSpeed > 0.001f || CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_A) ||
+                CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_B) ||
+                CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_CLEFT) ||
+                CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_CDOWN) ||
+                CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_CUP) ||
+                CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_CRIGHT) ||
+                CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_R) ||
+                CHECK_BTN_ALL(Camera_GetPressedButtons(camera), BTN_Z) || params->interfaceFlags & 0x8) {
 
                 Camera_ChangeSettingFlags(camera, camera->prevSetting, 2);
                 camera->unk_14C |= (0x4 | 0x2);
@@ -7641,7 +7673,9 @@ void Camera_Init(Camera* camera, View* view, CollisionContext* colCtx, PlayState
 }
 
 void func_80057FC4(Camera* camera) {
-    if (camera != &camera->play->mainCamera) {
+    // SoH: split-screen cameras stand in for the main camera of their player, so they get the room's default
+    // camera setting and the floor-driven camera data switching (unk_14C & 4) just like the main camera does.
+    if ((camera != &camera->play->mainCamera) && !LocalMP_IsSplitCamera(camera)) {
         camera->prevSetting = camera->setting = CAM_SET_FREE0;
         camera->unk_14C &= ~0x4;
     } else if (camera->play->roomCtx.curRoom.meshHeader->base.type != 1) {
@@ -8093,6 +8127,31 @@ void Camera_UpdateDistortion(Camera* camera) {
 }
 
 s32 sOOBTimer = 0;
+static s32 Camera_IsVecInvalid(Vec3f* v) {
+    // Written so that "not a number" counts as invalid too.
+    return !(fabsf(v->x) < 100000.0f) || !(fabsf(v->y) < 100000.0f) || !(fabsf(v->z) < 100000.0f);
+}
+
+/** A camera whose position got lost would never find back (every step builds on the last one): start over. */
+static void Camera_RecoverInvalid(Camera* camera) {
+    if ((camera == NULL) || (camera->play == NULL) || (camera->player == NULL) ||
+        (camera->player->actor.update == NULL) || Camera_IsVecInvalid(&camera->player->actor.world.pos)) {
+        return;
+    }
+    if (Camera_IsVecInvalid(&camera->eye) || Camera_IsVecInvalid(&camera->at) ||
+        Camera_IsVecInvalid(&camera->eyeNext) || Camera_IsVecInvalid(&camera->posOffset) ||
+        !(fabsf(camera->dist) < 100000.0f) || !(fabsf(camera->fov) < 360.0f)) {
+        osSyncPrintf("camera: camera[%d] lost its position, starting over\n", camera->thisIdx);
+        camera->target = NULL;
+        camera->fov = 60.0f;
+        camera->speedRatio = 0.0f;
+        camera->rUpdateRateInv = camera->yawUpdateRateInv = camera->pitchUpdateRateInv = 10.0f;
+        camera->xzOffsetUpdateRate = camera->yOffsetUpdateRate = camera->fovUpdateRate = 0.1f;
+        camera->animState = 0;
+        Camera_InitPlayerSettings(camera, camera->player);
+    }
+}
+
 Vec3s Camera_Update(Camera* camera) {
     Vec3f viewAt;
     Vec3f viewEye;
@@ -8136,6 +8195,7 @@ Vec3s Camera_Update(Camera* camera) {
     }
 
     Camera_LoadSplitDataRegs(camera);
+    Camera_RecoverInvalid(camera);
 
     if (R_DBG_CAM_UPDATE) {
         osSyncPrintf("camera: in %x\n", camera);
@@ -8232,7 +8292,31 @@ Vec3s Camera_Update(Camera* camera) {
     }
 
     if (sOOBTimer < 200) {
-        sCameraFunctions[sCameraSettings[camera->setting].cameraModes[camera->mode].funcIdx](camera);
+        if ((camera->setting <= CAM_SET_NONE) || (camera->setting >= CAM_SET_MAX) || (camera->mode < 0) ||
+            (camera->mode >= CAM_MODE_MAX) ||
+            !((sCameraSettings[camera->setting].unk_00 & 0x3FFFFFFF) & (1 << camera->mode)) ||
+            (sCameraSettings[camera->setting].cameraModes == NULL) ||
+            (sCameraFunctions[sCameraSettings[camera->setting].cameraModes[camera->mode].funcIdx] == NULL)) {
+            LUSLOG_ERROR("Camera %d has no update function for setting %d mode %d, resetting", camera->thisIdx,
+                         camera->setting, camera->mode);
+            camera->setting = CAM_SET_NORMAL0;
+            camera->mode = CAM_MODE_NORMAL;
+            camera->camDataIdx = -1;
+            camera->animState = 0;
+            Camera_CopyDataToRegs(camera, camera->mode);
+        }
+        {
+            // Cutscene cameras have no player of their own, but most camera functions need one.
+            s32 hadNoPlayer = camera->player == NULL;
+
+            if (hadNoPlayer) {
+                camera->player = GET_PLAYER(camera->play);
+            }
+            sCameraFunctions[sCameraSettings[camera->setting].cameraModes[camera->mode].funcIdx](camera);
+            if (hadNoPlayer) {
+                camera->player = NULL;
+            }
+        }
     } else if (camera->player != NULL) {
         OLib_Vec3fDiffToVecSphGeo(&eyeAtAngle, &camera->at, &camera->eye);
         Camera_CalcAtDefault(camera, &eyeAtAngle, 0.0f, 0);
@@ -9008,7 +9092,26 @@ s32 func_8005B198() {
 }
 
 s16 func_8005B1A4(Camera* camera) {
+    Camera* requestedCamera = camera;
+
     camera = Camera_ResolvePlayerActionCamera(camera);
+
+    // Local multiplayer: scene cameras (e.g. the owl's, 8700) wait for this flag before they go on, and hang off
+    // player 1's camera. When players 2-4 end the conversation the flag would only reach their own split camera, so
+    // deliver it to the scene camera too. Others must not do that: it would cut the scene short.
+    if ((requestedCamera != NULL) && (camera != NULL) && (camera->thisIdx != MAIN_CAM) && (camera->play != NULL) &&
+        (camera->play->activeCamera != MAIN_CAM) && (camera->play->activeCamera != camera->thisIdx) &&
+        (GET_ACTIVE_CAM(camera->play) != NULL)) {
+        Player* player = camera->player;
+
+        if ((camera != requestedCamera) ||
+            ((player != NULL) && ((player->stateFlags1 & (PLAYER_STATE1_TALKING | PLAYER_STATE1_GETTING_ITEM |
+                                                          PLAYER_STATE1_IN_ITEM_CS)) ||
+                                  (player->stateFlags2 & PLAYER_STATE2_OCARINA_PLAYING)))) {
+            GET_ACTIVE_CAM(camera->play)->unk_14C |= 0x8;
+        }
+    }
+
     if (camera == NULL) {
         return SUBCAM_NONE;
     }

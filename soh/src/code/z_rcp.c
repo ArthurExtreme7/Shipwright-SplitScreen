@@ -6,8 +6,7 @@
 #define LOCAL_MP_DISABLED_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.Disable")
 
 static s32 Rcp_IsLocalMultiplayerEnabled(void) {
-    return !CVarGetInteger(LOCAL_MP_DISABLED_CVAR, 0) &&
-           (CVarGetInteger(LOCAL_MP_PLAYER_COUNT_CVAR, 2) > 1);
+    return (LocalMP_GetPlayerCount() > 1);
 }
 
 Gfx sSetupDL[SETUPDL_MAX][6] = {

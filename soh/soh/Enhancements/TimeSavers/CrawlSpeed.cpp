@@ -27,14 +27,14 @@ extern "C" void ExitCrawlspace(Player* player, PlayState* play) {
         LinkAnimation_Change(play, &player->skelAnime, animExit, ((CVAR_CRAWL_SPEED_VALUE + 1.0f) / 2.0f), 0.0f,
                              Animation_GetLastFrame(animExit), ANIMMODE_ONCE, 0.0f);
         Player_StartAnimMovement(play, player, 0x9D);
-        OnePointCutscene_Init(play, 9601, 999, NULL, MAIN_CAM);
+        Player_LeaveCrawlspaceCamera(play, player, 9601);
     } else {
         // Leaving a crawlspace backwards
         player->actor.shape.rot.y = player->actor.wallYaw;
         LinkAnimation_Change(play, &player->skelAnime, animEnter, -1.0f * ((CVAR_CRAWL_SPEED_VALUE + 1.0f) / 2.0f),
                              Animation_GetLastFrame(animEnter), 0.0f, ANIMMODE_ONCE, 0.0f);
         Player_StartAnimMovement(play, player, 0x9D);
-        OnePointCutscene_Init(play, 9602, 999, NULL, MAIN_CAM);
+        Player_LeaveCrawlspaceCamera(play, player, 9602);
     }
 }
 
@@ -53,8 +53,7 @@ extern "C" void EnterCrawlspace(Player* player, PlayState* play) {
                          Animation_GetLastFrame(anim), ANIMMODE_ONCE, 0.0f);
 }
 
-extern "C" void IncreaseCrawlSpeed(Player* player, PlayState* play) {
-    Input* sControlInput = &play->state.input[0];
+extern "C" void IncreaseCrawlSpeed(Player* player, Input* sControlInput) {
     player->linearVelocity = sControlInput->rel.stick_y * 0.03f * CVAR_CRAWL_SPEED_VALUE;
 }
 
@@ -62,7 +61,7 @@ void CrawlSpeed_Register() {
     bool shouldRegister = CVAR_CRAWL_SPEED_VALUE > 1;
 
     COND_VB_SHOULD(VB_CRAWL_SPEED_EXIT, shouldRegister, {
-        Player* player = GET_PLAYER(gPlayState);
+        Player* player = va_arg(args, Player*);
         bool excludeWellBackroom = (player->actor.world.pos.x > 950.0f) && (player->actor.world.pos.x < 1025.0f) &&
                                    (player->actor.world.pos.z > -1510.0f) && (player->actor.world.pos.z < -1490.0f) &&
                                    gPlayState->sceneNum == SCENE_BOTTOM_OF_THE_WELL;
@@ -96,13 +95,14 @@ void CrawlSpeed_Register() {
     });
 
     COND_VB_SHOULD(VB_CRAWL_SPEED_ENTER, shouldRegister, {
-        Player* player = GET_PLAYER(gPlayState);
+        Player* player = va_arg(args, Player*);
         EnterCrawlspace(player, gPlayState);
         *should = false;
     });
 
     COND_VB_SHOULD(VB_CRAWL_SPEED_INCREASE, shouldRegister, {
-        Player* player = GET_PLAYER(gPlayState);
+        Player* player = va_arg(args, Player*);
+        Input* input = va_arg(args, Input*);
         bool isMQ = ResourceMgr_IsGameMasterQuest();
         bool boulderExists = !Flags_GetSwitch(gPlayState, 5);
         bool excludeSpiritMQBoulder =
@@ -111,7 +111,7 @@ void CrawlSpeed_Register() {
         if (excludeSpiritMQBoulder) {
             *should = true;
         } else {
-            IncreaseCrawlSpeed(player, gPlayState);
+            IncreaseCrawlSpeed(player, input);
             *should = false;
         }
     });

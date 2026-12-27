@@ -88,7 +88,7 @@ static Player* EnDoor_FindInteractPlayer(EnDoor* this, PlayState* play, s16* out
     Player* bestPlayer = NULL;
     f32 bestDistSq = 1000000000.0f;
     s32 sanity = 0;
-    s32 mainPlayerOnly = !CVarGetInteger(LOCAL_MP_SECONDARY_AREA_LOAD_CVAR, 0);
+    s32 mainPlayerOnly = !LocalMP_CanEveryoneLoadAreas();
 
     *outDoorDirection = 1;
 

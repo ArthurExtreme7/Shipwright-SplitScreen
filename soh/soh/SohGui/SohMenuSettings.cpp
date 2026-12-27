@@ -115,7 +115,7 @@ static void ApplyLocalMultiplayerDefaultsIfNeeded() {
     const char* defaultsVersionCvar = CVAR_ENHANCEMENT("LocalMultiplayer.SettingsDefaultsVersion");
     s32 defaultsVersion = CVarGetInteger(defaultsVersionCvar, 0);
 
-    if (defaultsVersion >= 5) {
+    if (defaultsVersion >= 6) {
         return;
     }
 
@@ -154,7 +154,12 @@ static void ApplyLocalMultiplayerDefaultsIfNeeded() {
         CVarSetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.HUD.Rupees"), 1);
     }
 
-    CVarSetInteger(defaultsVersionCvar, 5);
+    if (defaultsVersion < 6) {
+        CVarSetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.RadialQuickItemMenu"), 1);
+        CVarSetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.SecondaryPlayersLoadAreas"), 1);
+    }
+
+    CVarSetInteger(defaultsVersionCvar, 6);
 
     Ship::Context::GetInstance()->GetWindow()->GetGui()->SaveConsoleVariablesNextFrame();
 }
@@ -671,11 +676,12 @@ void SohMenu::AddMenuLocalMultiplayer() {
             info.options->disabledTooltip = "Requires local multiplayer with 2 or more players.";
         })
         .Options(CheckboxOptions()
-                     .DefaultValue(false)
-                     .Tooltip("Allows players 2-4 to trigger area loading checks (like invisible exit boundaries).\n"
-                              "Useful for dungeon room transitions and connected area boundaries.\n\n"
-                              "This setting wasn't tested thoroughly, it probably has a lot of issues, use at your "
-                              "own risk."));
+                     .DefaultValue(true)
+                     .Tooltip("Players 2-4 can go through doors, into other rooms and out of an area on their own, "
+                              "without player 1 being near.\n\n"
+                              "Leaving an area (for example from Kokiri Forest to Hyrule Field) always takes the "
+                              "whole party along.\n\n"
+                              "When disabled, only player 1 leads the way and the others follow."));
     AddWidget(path, "Item System", WIDGET_SEPARATOR_TEXT);
     AddWidget(path, "Custom Item System", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_ENHANCEMENT("LocalMultiplayer.OriginalItemSystem"))
@@ -770,16 +776,30 @@ void SohMenu::AddMenuLocalMultiplayer() {
                      .Tooltip(
             "Replaces D-pad Left/Right item cycling with a radial quick-swap wheel.\n\n"
             "Controls:\n"
-            " - Hold D-pad Left or Right to open the radial menu\n"
-            " - Tilt the left Control Stick to highlight an item\n"
-            " - Release D-pad Left/Right to equip the highlighted item\n\n"
+            " - Press D-pad Left or Right to open the wheel\n"
+            " - Tilt the left Control Stick to highlight an item (you stand still meanwhile)\n"
+            " - Press D-pad Left/Right again, or A, to equip the highlighted item\n"
+            " - Press B to close the wheel without changing anything\n\n"
             "D-pad Up/Down slot controls remain unchanged."));
+    AddWidget(path, "Hold D-pad for Radial Quick Item Menu", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("LocalMultiplayer.RadialQuickItemMenuHold"))
+        .PreFunc([](WidgetInfo& info) {
+            info.options->disabled =
+                CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.Disable"), 0) ||
+                !CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.OriginalItemSystem"), 1) ||
+                !CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.RadialQuickItemMenu"), 1);
+            info.options->disabledTooltip = "Requires the radial quick item menu to be enabled.";
+        })
+        .Options(CheckboxOptions()
+                     .DefaultValue(false)
+                     .Tooltip("The wheel is only open while D-pad Left or Right is held down; letting go equips the "
+                              "highlighted item."));
     AddWidget(path, "Use Right Stick for Radial Quick Item Menu", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_ENHANCEMENT("LocalMultiplayer.RadialQuickItemMenuRightStick"))
         .PreFunc([](WidgetInfo& info) {
             s32 localMultiplayerDisabled = CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.Disable"), 0);
             s32 originalItemSystemEnabled = CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.OriginalItemSystem"), 1);
-            s32 radialMenuEnabled = CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.RadialQuickItemMenu"), 0);
+            s32 radialMenuEnabled = CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.RadialQuickItemMenu"), 1);
 
             info.options->disabled = localMultiplayerDisabled || !originalItemSystemEnabled || !radialMenuEnabled;
             info.options->disabledTooltip = localMultiplayerDisabled
@@ -797,6 +817,32 @@ void SohMenu::AddMenuLocalMultiplayer() {
             "When enabled:\n"
             " - Right stick highlights radial menu items\n"
             " - Left stick remains dedicated to moving."));
+    AddWidget(path, "Difficulty", WIDGET_SEPARATOR_TEXT);
+    AddWidget(path, "Enemy Health per Extra Player: +%d %%", WIDGET_CVAR_SLIDER_INT)
+        .CVar(CVAR_ENHANCEMENT("LocalMultiplayer.EnemyHealthPerPlayer"))
+        .PreFunc([](WidgetInfo& info) {
+            s32 playerCount = CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.Disable"), 0)
+                                  ? 1
+                                  : CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.PlayerCount"), 2);
+
+            info.options->disabled = playerCount <= 1;
+            info.options->disabledTooltip = "Requires local multiplayer with 2 or more players.";
+        })
+        .Options(IntSliderOptions().Min(0).Max(200).Step(10).DefaultValue(0).Format("").Tooltip(
+            "Makes enemies and bosses tougher for every player after the first, without spawning more of them.\n\n"
+            "Example: at +50%, enemies take 1.5 times as many hits with 2 players and 2.5 times as many with 4."));
+    AddWidget(path, "Hearts After Being Revived: %d", WIDGET_CVAR_SLIDER_INT)
+        .CVar(CVAR_ENHANCEMENT("LocalMultiplayer.ReviveHearts"))
+        .PreFunc([](WidgetInfo& info) {
+            s32 playerCount = CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.Disable"), 0)
+                                  ? 1
+                                  : CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.PlayerCount"), 2);
+
+            info.options->disabled = playerCount <= 1;
+            info.options->disabledTooltip = "Requires local multiplayer with 2 or more players.";
+        })
+        .Options(IntSliderOptions().Min(1).Max(20).DefaultValue(3).Format("").Tooltip(
+            "How many hearts a knocked out player gets back up with (never more than they have containers for)."));
     AddWidget(path, "Item System", WIDGET_SEPARATOR_TEXT);
     AddWidget(path, "Enable Player Pickup and Throw", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_ENHANCEMENT("LocalMultiplayer.PlayerCarry"))
@@ -1011,7 +1057,7 @@ void SohMenu::AddMenuLocalMultiplayer() {
                                   ? 1
                                   : CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.PlayerCount"), 2);
             bool splitScreenEnabled = CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.SplitScreen"), 1) != 0;
-            bool perfModeEnabled = CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.SplitScreenPerformanceMode"), 1) != 0;
+            bool perfModeEnabled = CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.SplitScreenPerformanceMode"), 0) != 0;
 
             info.options->disabled = (playerCount <= 1) || !splitScreenEnabled || !perfModeEnabled;
             info.options->disabledTooltip =
@@ -1146,6 +1192,18 @@ void SohMenu::AddMenuLocalMultiplayer() {
                               " - Dark Link\n"
                               " - Gerudo Thief\n\n"
                               "This mode ignores boss/miniboss scaling rules and uses only the whitelist."));
+    AddWidget(path, "Play Alone as Player 3", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("LocalMultiplayer.SoloPlayer3"))
+        .PreFunc([](WidgetInfo& info) {
+            info.options->disabled = CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.Disable"), 0);
+            info.options->disabledTooltip = "Requires local multiplayer to be enabled.";
+        })
+        .Options(CheckboxOptions()
+                     .DefaultValue(false)
+                     .Tooltip("For finding things that only work near player 1.\n\n"
+                              "Only players 1 and 3 are there. Player 3 fills the whole screen and is played with the "
+                              "first controller, while player 1 stands still wherever the party came in.\n\n"
+                              "Overrides the number of players."));
     AddWidget(path, "Local Multiplayer Debug Markers", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_ENHANCEMENT("LocalMultiplayer.DebugMarkers"))
         .Options(CheckboxOptions()

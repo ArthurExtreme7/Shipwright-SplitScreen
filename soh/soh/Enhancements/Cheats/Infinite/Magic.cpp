@@ -3,6 +3,7 @@
 
 extern "C" {
 #include "z64save.h"
+#include "functions.h"
 extern SaveContext gSaveContext;
 }
 
@@ -16,6 +17,7 @@ void OnGameFrameUpdateInfiniteMagic() {
     }
 
     gSaveContext.magic = gSaveContext.magicLevel * MAGIC_NORMAL_METER;
+    Magic_RefillOtherPlayers();
 }
 
 void RegisterInfiniteMagic() {

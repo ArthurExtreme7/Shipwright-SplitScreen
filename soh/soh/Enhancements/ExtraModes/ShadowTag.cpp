@@ -17,6 +17,11 @@ static constexpr s8 ROOM_BLUE_POE = 13;
 static constexpr s8 ROOM_RED_POE = 12;
 
 static void OnPlayerUpdateShadowTag() {
+    // Once per frame, not once per player.
+    if (!LocalMP_IsFirstPlayerUpdate(gPlayState)) {
+        return;
+    }
+
     if (gPlayState->sceneNum == SCENE_FOREST_TEMPLE) {
         switch (gPlayState->roomCtx.curRoom.num) {
             case ROOM_GREEN_POE:

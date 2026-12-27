@@ -4606,6 +4606,9 @@ extern "C" u16 Randomizer_Item_Give(PlayState* play, GetItemEntry giEntry) {
             gSaveContext.isDoubleDefenseAcquired = true;
             gSaveContext.inventory.defenseHearts = 20;
             gSaveContext.healthAccumulator = MAX_HEALTH;
+            if (play != nullptr) {
+                LocalMP_RestoreOtherPlayers(play, false);
+            }
             break;
         case RG_TYCOON_WALLET:
             Inventory_ChangeUpgrade(UPG_WALLET, 3);

@@ -519,6 +519,15 @@ s32 Player_InBlockingCsMode(PlayState* play, Player* this) {
 s32 Player_InCsMode(PlayState* play) {
     Player* this = GET_PLAYER(play);
 
+    // Player 1 waiting on the ground for help doesn't stop the game for those who are still standing.
+    if ((this->stateFlags1 & PLAYER_STATE1_DEAD) && (play->gameOverCtx.state == GAMEOVER_INACTIVE)) {
+        Player* partner = LocalMP_GetStandingPartner(play, this);
+
+        if (partner != NULL) {
+            this = partner;
+        }
+    }
+
     return Player_InBlockingCsMode(play, this) || (this->unk_6AD == 4);
 }
 
@@ -936,9 +945,7 @@ s32 Player_HasMirrorShieldEquipped(PlayState* play) {
     return false;
 }
 
-s32 Player_HasMirrorShieldSetToDraw(PlayState* play) {
-    Player* this = GET_PLAYER(play);
-
+s32 Player_HasMirrorShieldSetToDraw(Player* this) {
     return (this->rightHandType == PLAYER_MODELTYPE_RH_SHIELD) && (this->currentShield == PLAYER_SHIELD_MIRROR);
 }
 
@@ -1047,7 +1054,10 @@ return_neg:
 }
 
 s32 Player_GetEnvironmentalHazard(PlayState* play) {
-    Player* this = GET_PLAYER(play);
+    return Player_GetEnvironmentalHazardForPlayer(play, GET_PLAYER(play));
+}
+
+s32 Player_GetEnvironmentalHazardForPlayer(PlayState* play, Player* this) {
     TextTriggerEntry* triggerEntry;
     s32 envHazard;
 
@@ -1159,7 +1169,7 @@ Gfx* sBootDListGroups[][2] = {
 };
 
 static bool LocalMP_UsePerPlayerTunicColors(void) {
-    return !CVarGetInteger(LOCAL_MP_DISABLED_CVAR, 0) && (CVarGetInteger(LOCAL_MP_PLAYER_COUNT_CVAR, 2) > 1);
+    return (LocalMP_GetPlayerCount() > 1);
 }
 
 static const char* LocalMP_GetPlayerTunicColorCVar(s32 controllerPort) {
@@ -1207,6 +1217,14 @@ static Color_RGB8 LocalMP_GetDefaultPlayerTunicColor(s32 controllerPort) {
     }
 
     return color;
+}
+
+/** The colour of a player's tunic, for things that tell the players apart. */
+Color_RGB8 LocalMP_GetPlayerColor(s32 controllerPort) {
+    Color_RGB8 color = LocalMP_GetDefaultPlayerTunicColor(controllerPort);
+    const char* cvar = LocalMP_GetPlayerTunicColorCVar(controllerPort);
+
+    return (cvar != NULL) ? CVarGetColor24(cvar, color) : color;
 }
 
 void Player_DrawImpl(PlayState* play, void** skeleton, Vec3s* jointTable, s32 dListCount, s32 lod, s32 tunic, s32 boots,

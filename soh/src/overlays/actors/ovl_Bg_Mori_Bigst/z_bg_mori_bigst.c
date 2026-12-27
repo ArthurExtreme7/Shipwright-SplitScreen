@@ -19,6 +19,8 @@ void BgMoriBigst_Draw(Actor* thisx, PlayState* play);
 void BgMoriBigst_SetupWaitForMoriTex(BgMoriBigst* this, PlayState* play);
 void BgMoriBigst_WaitForMoriTex(BgMoriBigst* this, PlayState* play);
 void BgMoriBigst_SetupNoop(BgMoriBigst* this, PlayState* play);
+void BgMoriBigst_WaitForVisitor(BgMoriBigst* this, PlayState* play);
+s32 LocalMP_IsAnyPlayerOnFloor(PlayState* play, s32 roomNum, f32 minY, f32 maxY);
 void BgMoriBigst_SetupStalfosFight(BgMoriBigst* this, PlayState* play);
 void BgMoriBigst_StalfosFight(BgMoriBigst* this, PlayState* play);
 void BgMoriBigst_SetupFall(BgMoriBigst* this, PlayState* play);
@@ -107,12 +109,16 @@ void BgMoriBigst_SetupWaitForMoriTex(BgMoriBigst* this, PlayState* play) {
     BgMoriBigst_SetupAction(this, BgMoriBigst_WaitForMoriTex);
 }
 
+static s32 BgMoriBigst_IsAnyoneAbove(BgMoriBigst* this, PlayState* play, f32 height) {
+    return LocalMP_IsAnyPlayerOnFloor(play, this->dyna.actor.room, height, 32000.0f);
+}
+
 void BgMoriBigst_WaitForMoriTex(BgMoriBigst* this, PlayState* play) {
     Actor* thisx = &this->dyna.actor;
 
     if (Object_IsLoaded(&play->objectCtx, this->moriTexObjIndex)) {
         thisx->draw = BgMoriBigst_Draw;
-        if (Flags_GetClear(play, thisx->room) && (GET_PLAYER(play)->actor.world.pos.y > 700.0f)) {
+        if (Flags_GetClear(play, thisx->room) && BgMoriBigst_IsAnyoneAbove(this, play, 700.0f)) {
             if (Flags_GetSwitch(play, (thisx->params >> 8) & 0x3F)) {
                 BgMoriBigst_SetupDone(this, play);
             } else {
@@ -125,13 +131,26 @@ void BgMoriBigst_WaitForMoriTex(BgMoriBigst* this, PlayState* play) {
 }
 
 void BgMoriBigst_SetupNoop(BgMoriBigst* this, PlayState* play) {
-    BgMoriBigst_SetupAction(this, NULL);
+    BgMoriBigst_SetupAction(this, (LocalMP_GetPlayerCount() > 1) ? BgMoriBigst_WaitForVisitor : NULL);
+}
+
+/**
+ * With several players the room may stay loaded until somebody comes in upstairs.
+ */
+void BgMoriBigst_WaitForVisitor(BgMoriBigst* this, PlayState* play) {
+    if (!Flags_GetSwitch(play, (this->dyna.actor.params >> 8) & 0x3F) &&
+        Flags_GetClear(play, this->dyna.actor.room) && BgMoriBigst_IsAnyoneAbove(this, play, 700.0f)) {
+        BgMoriBigst_SetupStalfosFight(this, play);
+    }
 }
 
 void BgMoriBigst_SetupStalfosFight(BgMoriBigst* this, PlayState* play) {
     Actor* stalfos;
+    s8 curRoom = play->roomCtx.curRoom.num;
 
     BgMoriBigst_SetupAction(this, BgMoriBigst_StalfosFight);
+    // Somebody else may have loaded another room since; these belong to this one
+    play->roomCtx.curRoom.num = this->dyna.actor.room;
     Flags_UnsetClear(play, this->dyna.actor.room);
     stalfos = Actor_SpawnAsChild(&play->actorCtx, &this->dyna.actor, play, ACTOR_EN_TEST, 209.0f, 827.0f, -3320.0f, 0,
                                  0, 0, 1);
@@ -143,13 +162,14 @@ void BgMoriBigst_SetupStalfosFight(BgMoriBigst* this, PlayState* play) {
         osSyncPrintf("Warning : 第２スタルフォス発生失敗\n");
     }
     Flags_SetClear(play, this->dyna.actor.room);
+    play->roomCtx.curRoom.num = curRoom;
 }
 
 void BgMoriBigst_StalfosFight(BgMoriBigst* this, PlayState* play) {
     Player* player = GET_PLAYER(play);
 
     if ((this->dyna.actor.home.rot.z == 0) &&
-        ((this->dyna.actor.home.pos.y - 5.0f) <= GET_PLAYER(play)->actor.world.pos.y)) {
+        BgMoriBigst_IsAnyoneAbove(this, play, this->dyna.actor.home.pos.y - 5.0f)) {
         BgMoriBigst_SetupFall(this, play);
         if (GameInteractor_Should(VB_PLAY_ONEPOINT_ACTOR_CS, true, this)) {
             OnePointCutscene_Init(play, 3220, 72, &this->dyna.actor, MAIN_CAM);
@@ -195,8 +215,11 @@ void BgMoriBigst_Landing(BgMoriBigst* this, PlayState* play) {
 void BgMoriBigst_SetupStalfosPairFight(BgMoriBigst* this, PlayState* play) {
     Actor* stalfos1;
     Actor* stalfos2;
+    s8 curRoom = play->roomCtx.curRoom.num;
 
     BgMoriBigst_SetupAction(this, BgMoriBigst_StalfosPairFight);
+    // Somebody else may have loaded another room since; these belong to this one
+    play->roomCtx.curRoom.num = this->dyna.actor.room;
     Flags_UnsetClear(play, this->dyna.actor.room);
     if (GameInteractor_Should(VB_MORI_BIGST_SUMMON_STALFOS_PAIR, true, this, play)) {
         stalfos1 = Actor_SpawnAsChild(&play->actorCtx, &this->dyna.actor, play, ACTOR_EN_TEST, 70.0f, 827.0f, -3383.0f,
@@ -219,6 +242,7 @@ void BgMoriBigst_SetupStalfosPairFight(BgMoriBigst* this, PlayState* play) {
         }
     }
     Flags_SetClear(play, this->dyna.actor.room);
+    play->roomCtx.curRoom.num = curRoom;
 }
 
 void BgMoriBigst_StalfosPairFight(BgMoriBigst* this, PlayState* play) {

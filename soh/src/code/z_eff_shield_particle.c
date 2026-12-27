@@ -66,10 +66,10 @@ void EffectShieldParticle_Destroy(void* thisx) {
     EffectShieldParticle* this = (EffectShieldParticle*)thisx;
 
     if ((this != NULL) && (this->lightDecay == true)) {
-        if (this->lightNode == Effect_GetPlayState()->lightCtx.listHead) {
-            Effect_GetPlayState()->lightCtx.listHead = this->lightNode->next;
-        }
+        // The node is NULL when all light slots were taken, and this runs a second time for finished effects when the
+        // scene is left. The slot may belong to another light by then, so it must only be released once.
         LightContext_RemoveLight(Effect_GetPlayState(), &Effect_GetPlayState()->lightCtx, this->lightNode);
+        this->lightNode = NULL;
     }
 }
 

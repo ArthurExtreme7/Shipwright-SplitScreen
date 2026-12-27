@@ -52,11 +52,13 @@ static InitChainEntry sInitChain[] = {
 static s32 EnHoll_IsKokiriSetup8(void);
 
 static s32 EnHoll_SecondaryPlayersCanTrigger(PlayState* play) {
-    return !CVarGetInteger(LOCAL_MP_DISABLED_CVAR, 0) && CVarGetInteger(LOCAL_MP_SECONDARY_AREA_LOAD_CVAR, 0);
+    return LocalMP_CanEveryoneLoadAreas();
 }
 
 static Player* EnHoll_GetTriggerPlayer(PlayState* play, EnHoll* this) {
-    Player* mainPlayer = GET_PLAYER(play);
+    // GET_PLAYER is the closest player while an actor updates; only player 1 leads the party.
+    Player* mainPlayer =
+        (LocalMP_GetPlayerCount() > 1) ? LocalMP_FindPlayerByPort(play, 1) : GET_PLAYER(play);
     Player* bestPlayer;
     Actor* actor;
     s32 sanity = 0;
@@ -77,6 +79,12 @@ static Player* EnHoll_GetTriggerPlayer(PlayState* play, EnHoll* this) {
     }
 
     if (!EnHoll_SecondaryPlayersCanTrigger(play)) {
+        // Whoever crawls through a tunnel needs the room on the other side; the others follow afterwards.
+        Player* crawler = LocalMP_GetCrawlingPlayer(play);
+
+        if (crawler != NULL) {
+            return crawler;
+        }
         return mainPlayer;
     }
 

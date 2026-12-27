@@ -10,7 +10,7 @@ s32 sShrinkWindowCurrentVal = 0;
 
 static s32 ShrinkWindow_ShouldForceDisabled(void) {
     return CVarGetInteger(CVAR_ENHANCEMENT("DisableBlackBars"), 0) ||
-           (!CVarGetInteger(LOCAL_MP_DISABLED_CVAR, 0) && (CVarGetInteger(LOCAL_MP_PLAYER_COUNT_CVAR, 2) > 1));
+           ((LocalMP_GetPlayerCount() > 1));
 }
 
 void ShrinkWindow_SetVal(s32 value) {

@@ -66,7 +66,7 @@ void GameOver_Update(PlayState* play) {
                 }
             }
 
-            gSaveContext.nayrusLoveTimer = 2000;
+            Magic_EndAllNayrusLove(2000);
             gSaveContext.naviTimer = 0;
             gSaveContext.seqId = (u8)NA_BGM_DISABLED;
             gSaveContext.natureAmbienceId = NATURE_ID_DISABLED;

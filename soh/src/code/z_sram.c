@@ -80,6 +80,7 @@ void Sram_OpenSave() {
 
     Save_LoadFile();
     Interface_ResetExtraItemData();
+    Interface_RestoreExtraSaveData(&gSaveContext.ship.localMP);
 
     switch (gSaveContext.savedSceneNum) {
         case SCENE_DEKU_TREE:

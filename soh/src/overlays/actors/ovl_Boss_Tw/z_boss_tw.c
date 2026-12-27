@@ -5267,7 +5267,7 @@ void BossTw_TwinrovaDamage(BossTw* this, PlayState* play, u8 damage) {
         this->workf[ANIM_SW_TGT] = Animation_GetLastFrame(&gTwinrovaDamageAnim);
         this->csState1 = 1;
 
-        if ((s8)(this->actor.colChkInfo.health -= damage) < 0) {
+        if ((s8)(this->actor.colChkInfo.health -= Actor_ScaleDamage(&this->actor, damage)) < 0) {
             this->actor.colChkInfo.health = 0;
         }
 

@@ -66,14 +66,11 @@ void OceffSpot_Init(Actor* thisx, PlayState* play) {
 void OceffSpot_Destroy(Actor* thisx, PlayState* play) {
     s32 pad;
     OceffSpot* this = (OceffSpot*)thisx;
-    Player* player = GET_PLAYER(play);
 
     LightContext_RemoveLight(play, &play->lightCtx, this->lightNode1);
     LightContext_RemoveLight(play, &play->lightCtx, this->lightNode2);
     Magic_Reset(play);
-    if ((gSaveContext.nayrusLoveTimer != 0) && (play->actorCtx.actorLists[ACTORCAT_PLAYER].length != 0)) {
-        player->stateFlags3 |= PLAYER_STATE3_RESTORE_NAYRUS_LOVE;
-    }
+    Magic_RestoreNayrusLoveAfterSong(play);
 }
 
 void OceffSpot_End(OceffSpot* this, PlayState* play) {

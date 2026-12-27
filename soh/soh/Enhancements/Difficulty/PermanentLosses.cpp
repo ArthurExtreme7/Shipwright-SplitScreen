@@ -44,13 +44,38 @@ static void UpdatePermanentHeartLossState() {
 
 static void UpdateHealthCapacity() {
     // Applies permanent losses of Heart Containers to Link's health. Only applies when a saved game is playing.
-    if (!GameInteractor::IsSaveLoaded()) {
+    if (!GameInteractor::IsSaveLoaded() || gPlayState == NULL) {
         return;
     }
 
-    if (gSaveContext.healthCapacity > 16 && gSaveContext.healthCapacity - gSaveContext.health >= 16) {
+    // This runs for every player's update, but the heart containers belong to everybody.
+    if (!LocalMP_IsFirstPlayerUpdate(gPlayState)) {
+        return;
+    }
+
+    s16 lowestHealth = gSaveContext.healthCapacity;
+    for (s32 port = 1; port <= 4; port++) {
+        Player* player = LocalMP_IsHudPortHidden(port) ? nullptr : LocalMP_FindPlayerByPort(gPlayState, port);
+
+        if (player == nullptr) {
+            continue;
+        }
+        // Lying on the ground waiting for help doesn't cost the party a heart container each frame.
+        if (*Health_GetPtrForPlayer(player) > 0 || LocalMP_GetPlayerCount() <= 1) {
+            lowestHealth = MIN(lowestHealth, *Health_GetPtrForPlayer(player));
+        }
+    }
+
+    if (gSaveContext.healthCapacity > 16 && gSaveContext.healthCapacity - lowestHealth >= 16) {
         gSaveContext.healthCapacity -= 16;
-        gSaveContext.health = MIN(gSaveContext.health, gSaveContext.healthCapacity);
+        for (s32 port = 1; port <= 4; port++) {
+            Player* player = LocalMP_FindPlayerByPort(gPlayState, port);
+
+            if (player != nullptr) {
+                s16* health = Health_GetPtrForPlayer(player);
+                *health = MIN(*health, gSaveContext.healthCapacity);
+            }
+        }
         hasAffectedHealth = true;
     }
 }

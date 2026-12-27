@@ -52,15 +52,15 @@
 #define LOCAL_MP_PLAYER_CARRY_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.PlayerCarry")
 #define LOCAL_MP_ELASTIC_ROPE_MODE_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.ElasticRopeMode")
 #define LOCAL_MP_ELASTIC_ROPE_STRENGTH_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.ElasticRopeStrength")
-#define LOCAL_MP_SECONDARY_AREA_LOAD_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.SecondaryPlayersLoadAreas")
 #define LOCAL_MP_SPLITSCREEN_CVAR CVAR_ENHANCEMENT("LocalMultiplayer.SplitScreen")
 
 static s32 Player_IsLocalMultiplayerEnabled(void) {
-    return !CVarGetInteger(LOCAL_MP_DISABLED_CVAR, 0) && (CVarGetInteger(LOCAL_MP_PLAYER_COUNT_CVAR, 2) > 1);
+    return LocalMP_GetPlayerCount() > 1;
 }
 
 static s32 Player_IsSplitScreenEnabled(void) {
-    return Player_IsLocalMultiplayerEnabled() && CVarGetInteger(LOCAL_MP_SPLITSCREEN_CVAR, 1);
+    return Player_IsLocalMultiplayerEnabled() &&
+           (CVarGetInteger(LOCAL_MP_SPLITSCREEN_CVAR, 1) || (LocalMP_GetSoloPort() != 0));
 }
 
 static const char* Player_GetCameraSettingCVar(Player* this, const char* baseCVar, char* cVarBuffer,
@@ -248,6 +248,8 @@ void Player_StartMode_Grotto(PlayState* play, Player* this);
 void Player_StartMode_KnockedOver(PlayState* play, Player* this);
 void Player_StartMode_WarpSong(PlayState* play, Player* this);
 void Player_StartMode_FaroresWind(PlayState* play, Player* this);
+static void Player_TryRevivePartner(PlayState* play, Player* this);
+static Player* Player_FindPartnerToRevive(PlayState* play, Player* this);
 void Player_UpdateCommon(Player* this, PlayState* play, Input* input);
 void func_8084FF7C(Player* this);
 void Player_UpdateBunnyEars(Player* this);
@@ -327,6 +329,19 @@ void func_808529D0(PlayState* play, Player* this, CsCmdActorCue* cue);
 void func_80852C50(PlayState* play, Player* this, CsCmdActorCue* cue);
 int Player_IsDroppingFish(PlayState* play);
 s32 Player_StartFishing(PlayState* play);
+
+// The shooting gallery only takes over the player who paid.
+static s32 Player_GetGalleryStatus(PlayState* play, Player* this) {
+    return LocalMP_IsMinigameSpectator(this) ? 0 : play->shootingGalleryStatus;
+}
+
+// The pond follows one line at a time: that of whoever rented the rod, or player 1's without a game running.
+static s32 Player_CanFish(PlayState* play, Player* this) {
+    Player* fisher = LocalMP_GetMinigamePlayer(play);
+
+    return (play->sceneNum == SCENE_FISHING_POND) && ((fisher != NULL) ? (fisher == this) : !this->isSecondPlayer);
+}
+
 s32 func_80852F38(PlayState* play, Player* this);
 s32 Player_TryCsAction(PlayState* play, Actor* actor, s32 csAction);
 void func_80853080(Player* this, PlayState* play);
@@ -335,6 +350,7 @@ s32 Player_InflictDamageModified(PlayState* play, Player* this, s32 damage, u8 m
 void Player_StartTalking(PlayState* play, Actor* actor);
 
 static s32 Player_TryCsActionImpl(PlayState* play, Player* this, Actor* actor, s32 csAction);
+static s32 Player_HandleSecondaryVoidOut(PlayState* play, Player* this);
 static void Player_StartTalkingImpl(PlayState* play, Player* this, Actor* actor);
 
 void Player_Action_80840450(Player* this, PlayState* play);
@@ -1767,6 +1783,8 @@ void Player_DetachHeldActor(PlayState* play, Player* this) {
     }
 }
 
+static void Player_EndCameraItemMode(PlayState* play, Player* this);
+
 void func_80832440(PlayState* play, Player* this) {
     if ((this->stateFlags1 & PLAYER_STATE1_CARRYING_ACTOR) && (this->heldActor == NULL)) {
         if (this->interactRangeActor != NULL) {
@@ -1782,8 +1800,14 @@ void func_80832440(PlayState* play, Player* this) {
     func_80832318(this);
     this->unk_6AD = 0;
 
+    // Hurt while holding something up (players aren't frozen for that in multiplayer): put it away.
+    if ((LocalMP_GetPlayerCount() > 1) && (this->actionFunc == Player_Action_ExchangeItem)) {
+        this->unk_862 = 0;
+        this->actor.flags &= ~ACTOR_FLAG_TALK;
+    }
+
     func_80832340(play, this);
-    func_8005B1A4(Play_GetCamera(play, 0));
+    Player_EndCameraItemMode(play, this);
 
     this->stateFlags1 &= ~(PLAYER_STATE1_HANGING_OFF_LEDGE | PLAYER_STATE1_CLIMBING_LEDGE | PLAYER_STATE1_FIRST_PERSON |
                            PLAYER_STATE1_CLIMBING_LADDER);
@@ -1851,7 +1875,8 @@ void func_808326F0(Player* this) {
     s32 i;
 
     for (i = 0; i < 4; i++) {
-        Audio_StopSfxById((u16)(*entry + this->ageProperties->unk_92));
+        // Only this player's own voice.
+        Audio_StopSfxByPosAndId(&this->actor.projectedPos, (u16)(*entry + this->ageProperties->unk_92));
         entry++;
     }
 }
@@ -2190,6 +2215,29 @@ static Camera* Player_GetCameraForPlayerOrMain(PlayState* play, Player* this) {
     }
 
     return NULL;
+}
+
+// The view of a player, which is only the main camera for player 1.
+static void Player_EndCameraItemMode(PlayState* play, Player* this) {
+    Camera* cam = Player_GetCameraForPlayerOrMain(play, this);
+
+    if (cam != NULL) {
+        func_8005B1A4(cam);
+    }
+}
+
+static s32 Player_CameraAllowsMode(PlayState* play, Player* this, s16 mode) {
+    Camera* cam = Player_GetCameraForPlayerOrMain(play, this);
+
+    return (cam == NULL) || Camera_CheckValidMode(cam, mode);
+}
+
+static void Player_ChangeCameraSetting(PlayState* play, Player* this, s16 setting) {
+    Camera* cam = Player_GetCameraForPlayerOrMain(play, this);
+
+    if (cam != NULL) {
+        Camera_ChangeSetting(cam, setting);
+    }
 }
 
 static s16 Player_GetInputDirYawForPlayer(PlayState* play, Player* this) {
@@ -2633,20 +2681,7 @@ s32 Player_ItemIsItemAction(s32 item1, s32 itemAction) {
 }
 
 static s32 Player_GetLocalMultiplayerPlayerCount(void) {
-    s32 playerCount;
-
-    if (CVarGetInteger(LOCAL_MP_DISABLED_CVAR, 0)) {
-        return 1;
-    }
-
-    playerCount = CVarGetInteger(LOCAL_MP_PLAYER_COUNT_CVAR, 2);
-    if (playerCount < 1) {
-        playerCount = 1;
-    } else if (playerCount > 4) {
-        playerCount = 4;
-    }
-
-    return playerCount;
+    return LocalMP_GetPlayerCount();
 }
 
 static s32 Player_IsOriginalMultiplayerItemModeEnabled(void) {
@@ -2668,10 +2703,10 @@ static s32 Player_ShouldSuppressSecondaryInputDuringCutscene(PlayState* play, Pl
 // Default to not restricted to preserve pre-existing behavior when no special
 // restrictions are required.
 static s32 Player_IsItemRestrictedByScene(PlayState* play, s32 item, s32 index) {
-    (void)play;
-    (void)item;
     (void)index;
-    return 0;
+
+    // There is no way back to the places where the game forbids Farore's Wind, so no player may set a point there.
+    return (item == ITEM_FARORES_WIND) && (play->interfaceCtx.restrictions.farores != 0);
 }
 
 // Returns non-zero if the given quick item is restricted by the player's state.
@@ -2696,8 +2731,10 @@ static s32 Player_IsSecondQuickItemSlotEnabled(void) {
 
 static s32 Player_IsRadialQuickItemMenuEnabled(void) {
     return Player_IsOriginalMultiplayerItemModeEnabled() &&
-           CVarGetInteger(LOCAL_MP_RADIAL_QUICK_ITEM_MENU_CVAR, 0);
+           CVarGetInteger(LOCAL_MP_RADIAL_QUICK_ITEM_MENU_CVAR, 1);
 }
+
+static s32 Player_GetItemOnButtonForPlayer(PlayState* play, Player* this, s32 index);
 
 static s32 Player_GetQuickItemOnButtonForPlayer(PlayState* play, Player* this, s32 index, s32 slotIndex) {
     u8 controllerPort;
@@ -2715,7 +2752,7 @@ static s32 Player_GetQuickItemOnButtonForPlayer(PlayState* play, Player* this, s
     }
 
     if (index == 0) {
-        return B_BTN_ITEM;
+        return Player_GetItemOnButtonForPlayer(play, this, 0);
     }
 
     controllerPort = this->isSecondPlayer ? this->controllerPort : 1;
@@ -2759,36 +2796,6 @@ static s32 Player_CanCycleToItem(u8 item) {
             return false;
         default:
             return true;
-    }
-}
-
-static s32 Player_IsMultiplayerQuickMenuItemBlocked(u8 item) {
-    switch (item) {
-        case ITEM_OCARINA_FAIRY:
-        case ITEM_OCARINA_TIME:
-        case ITEM_BEAN:
-        case ITEM_LENS:
-        case ITEM_DINS_FIRE:
-        case ITEM_NAYRUS_LOVE:
-        case ITEM_FARORES_WIND:
-        case ITEM_WEIRD_EGG:
-        case ITEM_CHICKEN:
-        case ITEM_LETTER_ZELDA:
-        case ITEM_POCKET_EGG:
-        case ITEM_POCKET_CUCCO:
-        case ITEM_COJIRO:
-        case ITEM_ODD_MUSHROOM:
-        case ITEM_ODD_POTION:
-        case ITEM_SAW:
-        case ITEM_SWORD_BROKEN:
-        case ITEM_PRESCRIPTION:
-        case ITEM_FROG:
-        case ITEM_EYEDROPS:
-        case ITEM_CLAIM_CHECK:
-            return true;
-
-        default:
-            return false;
     }
 }
 
@@ -2884,8 +2891,7 @@ static void Player_HandleOriginalMultiplayerItemCycle(Player* this, PlayState* p
         }
 
         item = gSaveContext.inventory.items[checkSlot];
-        if ((item != ITEM_NONE) && (item != ITEM_SOLD_OUT) && Player_CanCycleToItem(item) &&
-            (!this->isSecondPlayer || !Player_IsMultiplayerQuickMenuItemBlocked(item))) {
+        if ((item != ITEM_NONE) && (item != ITEM_SOLD_OUT) && Player_CanCycleToItem(item)) {
             Interface_SetQuickItemForPortAndSlot(play, controllerPort, selectedSlot, item, checkSlot);
             Sfx_PlaySfxCentered(NA_SE_SY_CURSOR);
             break;
@@ -2924,6 +2930,13 @@ s32 Player_GetItemOnButton(PlayState* play, s32 index) {
     }
 }
 
+static s32 Player_GetItemOnButtonForPlayer(PlayState* play, Player* this, s32 index) {
+    if ((index == 0) && (play->bombchuBowlingStatus == 0)) {
+        return Interface_GetButtonBItemForPort(play, this->controllerPort);
+    }
+    return Player_GetItemOnButton(play, index);
+}
+
 /**
  * Handles the high level item usage and changing process based on the B and C buttons.
  *
@@ -2955,7 +2968,7 @@ void Player_ProcessItemButtons(Player* this, PlayState* play) {
     quickItemModeEnabled = Player_IsOriginalMultiplayerItemModeEnabled();
     controllerPort = this->isSecondPlayer ? this->controllerPort : 1;
     quickButtonIndex = Interface_GetQuickItemButtonIndex(controllerPort);
-    buttonItem0 = Player_GetItemOnButton(play, 0);
+    buttonItem0 = Player_GetItemOnButtonForPlayer(play, this, 0);
     secondSlotEnabled = Player_IsSecondQuickItemSlotEnabled();
     quickItemSlot1 = quickItemModeEnabled ? Player_GetQuickItemOnButtonForPlayer(play, this, quickButtonIndex, 0)
                                           : ITEM_NONE;
@@ -3087,7 +3100,7 @@ void Player_ProcessItemButtons(Player* this, PlayState* play) {
             }
         }
 
-        item = Player_GetItemOnButton(play, i);
+        item = Player_GetItemOnButtonForPlayer(play, this, i);
 
         if (item >= ITEM_NONE_FE) {
             i = -1;
@@ -3098,7 +3111,7 @@ void Player_ProcessItemButtons(Player* this, PlayState* play) {
                 }
             }
 
-            item = Player_GetItemOnButton(play, i);
+            item = Player_GetItemOnButtonForPlayer(play, this, i);
 
             if ((item < ITEM_NONE_FE) && (Player_ItemToItemAction(item) == this->heldItemAction)) {
                 sHeldItemButtonIsHeldDown = true;
@@ -3170,7 +3183,7 @@ void Player_UpdateItems(Player* this, PlayState* play) {
          !(this->stateFlags1 & PLAYER_STATE1_START_CHANGING_HELD_ITEM)) &&
         ((this->heldItemAction == this->itemAction) || (this->stateFlags1 & PLAYER_STATE1_SHIELDING)) &&
         (*Player_GetHealthPtr(this) != 0) && (play->csCtx.state == CS_STATE_IDLE) && (this->csAction == 0) &&
-        (play->shootingGalleryStatus == 0) && (play->activeCamera == MAIN_CAM) &&
+        (Player_GetGalleryStatus(play, this) == 0) && (play->activeCamera == MAIN_CAM) &&
         (play->transitionTrigger != TRANS_TRIGGER_START) && (gSaveContext.timerState != TIMER_STATE_STOP)) {
         Player_ProcessItemButtons(this, play);
     }
@@ -3200,8 +3213,8 @@ s32 func_80834380(PlayState* play, Player* this, s32* itemPtr, s32* typePtr) {
 
     if (gSaveContext.minigameState == 1) {
         return play->interfaceCtx.hbaAmmo;
-    } else if (play->shootingGalleryStatus != 0) {
-        return play->shootingGalleryStatus;
+    } else if (Player_GetGalleryStatus(play, this) != 0) {
+        return Player_GetGalleryStatus(play, this);
     } else {
         return AMMO(*itemPtr);
     }
@@ -3300,7 +3313,7 @@ s32 func_80834758(PlayState* play, Player* this) {
     f32 frame;
 
     if (!(this->stateFlags1 & (PLAYER_STATE1_SHIELDING | PLAYER_STATE1_ON_HORSE | PLAYER_STATE1_IN_CUTSCENE)) &&
-        (play->shootingGalleryStatus == 0) && (this->heldItemAction == this->itemAction) &&
+        (Player_GetGalleryStatus(play, this) == 0) && (this->heldItemAction == this->itemAction) &&
         (this->currentShield != PLAYER_SHIELD_NONE) && !Player_IsChildWithHylianShield(this) &&
         Player_IsZTargeting(this) && CHECK_BTN_ALL(sControlInput->cur.button, BTN_R)) {
 
@@ -3375,7 +3388,7 @@ s32 Player_UpperAction_ChangeHeldItem(Player* this, PlayState* play) {
         ((Player_ItemToItemAction(this->heldItemId) == this->heldItemAction) &&
          (sUseHeldItem = (sUseHeldItem || GameInteractor_Should(VB_USE_HELD_ITEM_AFTER_CHANGE,
                                                                 ((this->modelAnimType != PLAYER_ANIMTYPE_3) &&
-                                                                 (play->shootingGalleryStatus == 0)),
+                                                                 (Player_GetGalleryStatus(play, this) == 0)),
                                                                 this))))) {
         Player_SetUpperActionFunc(this, sItemActionUpdateFuncs[this->heldItemAction]);
         this->unk_834 = 0;
@@ -3470,22 +3483,22 @@ s32 func_80834D2C(Player* this, PlayState* play) {
     return 1;
 }
 
-int func_80834E44(PlayState* play) {
-    return (play->shootingGalleryStatus > 0) && CHECK_BTN_ALL(sControlInput->press.button, BTN_B);
+int func_80834E44(PlayState* play, Player* this) {
+    return (Player_GetGalleryStatus(play, this) > 0) && CHECK_BTN_ALL(sControlInput->press.button, BTN_B);
 }
 
-int func_80834E7C(PlayState* play) {
+int func_80834E7C(PlayState* play, Player* this) {
     u16 buttonsToCheck = BTN_A | BTN_B | BTN_CUP | BTN_CLEFT | BTN_CRIGHT | BTN_CDOWN;
     if (CVarGetInteger(CVAR_ENHANCEMENT("DpadEquips"), 0) != 0) {
         buttonsToCheck |= BTN_DUP | BTN_DDOWN | BTN_DLEFT | BTN_DRIGHT;
     }
-    return (play->shootingGalleryStatus != 0) &&
-           ((play->shootingGalleryStatus < 0) || CHECK_BTN_ANY(sControlInput->cur.button, buttonsToCheck));
+    return (Player_GetGalleryStatus(play, this) != 0) &&
+           ((Player_GetGalleryStatus(play, this) < 0) || CHECK_BTN_ANY(sControlInput->cur.button, buttonsToCheck));
 }
 
 s32 func_80834EB8(Player* this, PlayState* play) {
     if ((this->unk_6AD == 0) || (this->unk_6AD == 2)) {
-        if (Player_IsZTargeting(this) || (Camera_CheckValidMode(Play_GetCamera(play, 0), 7) == 0)) {
+        if (Player_IsZTargeting(this) || !Player_CameraAllowsMode(play, this, 7)) {
             return 1;
         }
         this->unk_6AD = 2;
@@ -3496,7 +3509,7 @@ s32 func_80834EB8(Player* this, PlayState* play) {
 
 s32 func_80834F2C(Player* this, PlayState* play) {
     if ((this->doorType == PLAYER_DOORTYPE_NONE) && !(this->stateFlags1 & PLAYER_STATE1_BOOMERANG_THROWN)) {
-        if (sUseHeldItem || func_80834E44(play)) {
+        if (sUseHeldItem || func_80834E44(play, this)) {
             if (func_80834D2C(this, play)) {
                 return func_80834EB8(this, play);
             }
@@ -3548,7 +3561,7 @@ s32 func_808350A4(PlayState* play, Player* this) {
                 if (!CVarGetInteger(CVAR_CHEAT("InfiniteAmmo"), 0)) {
                     play->interfaceCtx.hbaAmmo--;
                 }
-            } else if (play->shootingGalleryStatus != 0) {
+            } else if (Player_GetGalleryStatus(play, this) != 0) {
                 if (!CVarGetInteger(CVAR_CHEAT("InfiniteAmmo"), 0)) {
                     play->shootingGalleryStatus--;
                 }
@@ -3556,7 +3569,7 @@ s32 func_808350A4(PlayState* play, Player* this) {
                 Inventory_ChangeAmmo(item, -1);
             }
 
-            if (play->shootingGalleryStatus == 1) {
+            if (Player_GetGalleryStatus(play, this) == 1) {
                 play->shootingGalleryStatus = -10;
             }
 
@@ -3607,7 +3620,7 @@ s32 func_808351D4(Player* this, PlayState* play) {
 
     func_80834EB8(this, play);
 
-    if ((this->unk_836 > 0) && ((this->unk_860 < 0) || (!sHeldItemButtonIsHeldDown && !func_80834E7C(play)))) {
+    if ((this->unk_836 > 0) && ((this->unk_860 < 0) || (!sHeldItemButtonIsHeldDown && !func_80834E7C(play, this)))) {
         Player_SetUpperActionFunc(this, func_808353D8);
         if (this->unk_860 >= 0) {
             if (sp2C == 0) {
@@ -3635,7 +3648,7 @@ s32 func_808353D8(Player* this, PlayState* play) {
     }
 
     if (!func_80834758(play, this) &&
-        (sUseHeldItem || ((this->unk_860 < 0) && sHeldItemButtonIsHeldDown) || func_80834E44(play))) {
+        (sUseHeldItem || ((this->unk_860 < 0) && sHeldItemButtonIsHeldDown) || func_80834E44(play, this))) {
         this->unk_860 = ABS(this->unk_860);
 
         if (func_8083442C(this, play)) {
@@ -3980,6 +3993,26 @@ void Player_DestroyHookshot(Player* this) {
     }
 }
 
+/**
+ * The limit on explosives is for each player, or one player's bombs would keep the others from using theirs.
+ */
+static s32 Player_CountOwnExplosives(PlayState* play, Player* this) {
+    Actor* actor;
+    s32 count = 0;
+
+    if (Player_GetLocalMultiplayerPlayerCount() <= 1) {
+        return play->actorCtx.actorLists[ACTORCAT_EXPLOSIVE].length;
+    }
+
+    for (actor = play->actorCtx.actorLists[ACTORCAT_EXPLOSIVE].head; actor != NULL; actor = actor->next) {
+        if (actor->home.rot.z == (this->isSecondPlayer ? this->controllerPort : 1)) {
+            count++;
+        }
+    }
+
+    return count;
+}
+
 void Player_UseItem(PlayState* play, Player* this, s32 item) {
     s8 itemAction;
     s32 temp;
@@ -4001,7 +4034,7 @@ void Player_UseItem(PlayState* play, Player* this, s32 item) {
                  ((itemAction == PLAYER_IA_MAGIC_BEAN) && (AMMO(ITEM_BEAN) == 0)) ||
                  (temp = Player_ActionToExplosive(this, itemAction),
                   ((temp >= 0) && ((AMMO(sExplosiveInfos[temp].itemId) == 0) ||
-                                   (play->actorCtx.actorLists[ACTORCAT_EXPLOSIVE].length >= 3 &&
+                                   (Player_CountOwnExplosives(play, this) >= 3 &&
                                     !CVarGetInteger(CVAR_ENHANCEMENT("RemoveExplosiveLimit"), 0))))))) {
                 // Prevent some items from being used if player is out of ammo.
                 // Also prevent explosives from being used if there are 3 or more active (outside of bombchu bowling)
@@ -4009,12 +4042,14 @@ void Player_UseItem(PlayState* play, Player* this, s32 item) {
             } else if (itemAction == PLAYER_IA_LENS_OF_TRUTH) {
                 // Handle Lens of Truth
                 if (Magic_RequestChangeForPlayer(play, this, 0, MAGIC_CONSUME_LENS)) {
-                    if (play->actorCtx.lensActive) {
-                        Actor_DisableLens(play);
+                    s32 lensPort = this->isSecondPlayer ? this->controllerPort : 1;
+
+                    if (LocalMP_IsLensActiveForPort(lensPort)) {
+                        Actor_DisableLens(play, this);
                     } else {
-                        play->actorCtx.lensActive = true;
+                        LocalMP_SetLensForPort(play, lensPort, true);
                     }
-                    Sfx_PlaySfxCentered((play->actorCtx.lensActive) ? NA_SE_SY_GLASSMODE_ON : NA_SE_SY_GLASSMODE_OFF);
+                    Sfx_PlaySfxCentered(LocalMP_IsLensActiveForPort(lensPort) ? NA_SE_SY_GLASSMODE_ON : NA_SE_SY_GLASSMODE_OFF);
                 } else {
                     Sfx_PlaySfxCentered(NA_SE_SY_ERROR);
                 }
@@ -4045,7 +4080,9 @@ void Player_UseItem(PlayState* play, Player* this, s32 item) {
                     this->currentMask = itemAction - PLAYER_IA_MASK_KEATON + 1;
                 }
 
-                gSaveContext.ship.maskMemory = this->currentMask;
+                if (!this->isSecondPlayer) {
+                    gSaveContext.ship.maskMemory = this->currentMask;
+                }
 
                 func_808328EC(this, NA_SE_PL_CHANGE_ARMS);
             } else if (((itemAction >= PLAYER_IA_OCARINA_FAIRY) && (itemAction <= PLAYER_IA_OCARINA_OF_TIME)) ||
@@ -4103,6 +4140,15 @@ void func_80836448(PlayState* play, Player* this, LinkAnimationHeader* anim) {
 
     func_80832224(this);
     Player_PlayVoiceSfx(this, NA_SE_VO_LI_DOWN);
+
+    this->av1.actionVar1 = 0;
+    if ((this->actor.category == ACTORCAT_PLAYER) && (LocalMP_GetStandingPartner(play, this) != NULL)) {
+        // The others play on: no game over, no camera or music for everybody.
+        if (Inventory_ConsumeFairy(play)) {
+            this->av1.actionVar1 = 1;
+        }
+        return;
+    }
 
     if (this->actor.category == ACTORCAT_PLAYER) {
         func_800F47BC();
@@ -5270,7 +5316,7 @@ int func_8083816C(s32 arg0) {
 void func_8083819C(Player* this, PlayState* play) {
     if (this->currentShield == PLAYER_SHIELD_DEKU && (CVarGetInteger(CVAR_CHEAT("FireproofDekuShield"), 0) == 0)) {
         Actor_Spawn(&play->actorCtx, play, ACTOR_ITEM_SHIELD, this->actor.world.pos.x, this->actor.world.pos.y,
-                    this->actor.world.pos.z, 0, 0, 0, 1);
+                    this->actor.world.pos.z, 0, 0, this->controllerPort, 1);
         Inventory_DeleteEquipment(play, EQUIP_TYPE_SHIELD);
         Message_StartTextbox(play, 0x305F, NULL);
     }
@@ -5615,7 +5661,9 @@ void func_80838F5C(PlayState* play, Player* this) {
 
     this->stateFlags1 |= PLAYER_STATE1_IN_CUTSCENE | PLAYER_STATE1_FLOOR_DISABLED;
 
-    Camera_ChangeSetting(Play_GetCamera(play, 0), CAM_SET_FREE0);
+    if (!this->isSecondPlayer) {
+        Camera_ChangeSetting(Play_GetCamera(play, 0), CAM_SET_FREE0);
+    }
 }
 
 s32 func_80838FB8(PlayState* play, Player* this) {
@@ -5691,9 +5739,14 @@ s32 Player_HandleExitsAndVoids(PlayState* play, Player* this, CollisionPoly* pol
     s32 yaw;
     s32 secondaryCanLoadAreas =
         this->isSecondPlayer && (Player_GetLocalMultiplayerPlayerCount() > 1) &&
-        !CVarGetInteger(LOCAL_MP_DISABLED_CVAR, 0) && CVarGetInteger(LOCAL_MP_SECONDARY_AREA_LOAD_CVAR, 0);
+        (LocalMP_CanEveryoneLoadAreas() ||
+         (this->stateFlags2 & PLAYER_STATE2_CRAWLING)); // some tunnels lead straight into another area
     s32 triggerExit;
     s32 triggerVoidSurface;
+
+    if (this->isSecondPlayer && Player_HandleSecondaryVoidOut(play, this)) {
+        return 0;
+    }
 
     if ((this->actor.category == ACTORCAT_PLAYER) && (!this->isSecondPlayer || secondaryCanLoadAreas)) {
         exitIndex = 0;
@@ -5936,7 +5989,7 @@ s32 Player_ActionHandler_1(Player* this, PlayState* play) {
 
             if (this->isSecondPlayer && (this->doorType != PLAYER_DOORTYPE_FAKE) &&
                 (doorActor->category == ACTORCAT_DOOR) &&
-                !CVarGetInteger(LOCAL_MP_SECONDARY_AREA_LOAD_CVAR, 0)) {
+                !LocalMP_CanEveryoneLoadAreas()) {
                 s32 frontRoom = play->transiActorCtx.list[(u16)doorActor->params >> 10]
                                     .sides[(doorDirection > 0) ? 0 : 1]
                                     .room;
@@ -5974,6 +6027,7 @@ s32 Player_ActionHandler_1(Player* this, PlayState* play) {
                 this->unk_45C.z = this->actor.world.pos.z + ((doorDirection * -120.0f) * sp78);
 
                 doorShutter->unk_164 = 1;
+                doorShutter->openerPort = this->controllerPort;
                 func_80832224(this);
 
                 if (this->doorTimer != 0) {
@@ -5990,7 +6044,7 @@ s32 Player_ActionHandler_1(Player* this, PlayState* play) {
                             .sides[(doorDirection > 0) ? 0 : 1]
                             .effects;
 
-                    Actor_DisableLens(play);
+                    Actor_DisableLens(play, this);
                 }
             } else {
                 // This actor can be either EnDoor or DoorKiller.
@@ -6043,7 +6097,7 @@ s32 Player_ActionHandler_1(Player* this, PlayState* play) {
 
                 if (this->doorType != PLAYER_DOORTYPE_FAKE) {
                     this->stateFlags1 |= PLAYER_STATE1_IN_CUTSCENE;
-                    Actor_DisableLens(play);
+                    Actor_DisableLens(play, this);
 
                     if (GameInteractor_Should(VB_DOOR_PLAY_SCENE_TRANSITION, ((doorActor->params >> 7) & 7) == 3,
                                               doorActor)) {
@@ -6448,10 +6502,18 @@ static void Player_ApplyElasticRopePull(Player* this, PlayState* play) {
     }
 }
 
+// Last frame with a textbox or cutscene on screen. Everybody mashes A through those, and right afterwards the players
+// stand next to each other: without a pause they would all grab one another.
+static u32 sLastBusyFrame = 0;
+
 static s32 Player_CanPickupPlayer(Player* this, Player* target, s32 requireStillInput) {
     s16 yawDiff;
 
     if (!Player_IsCarryThrowSystemEnabled()) {
+        return false;
+    }
+
+    if (requireStillInput && (gPlayState != NULL) && ((gPlayState->gameplayFrames - sLastBusyFrame) < 20)) {
         return false;
     }
 
@@ -6952,10 +7014,10 @@ void func_8083AF44(PlayState* play, Player* this, s32 magicSpell) {
         LinkAnimation_PlayOnceSetSpeed(play, &this->skelAnime, &gPlayerAnim_link_magic_tame, 0.83f);
     }
 
-    if (magicSpell == 5) {
+    if ((magicSpell == 5) && !this->isSecondPlayer) {
         this->subCamId = OnePointCutscene_Init(play, 1100, -101, NULL, MAIN_CAM);
     } else {
-        func_80835EA4(play, 10);
+        Player_SetTurnAroundCameraForPlayer(play, this, 10);
     }
 }
 
@@ -7023,7 +7085,7 @@ s32 Player_ActionHandler_13(Player* this, PlayState* play) {
                         Player_SetupAction(play, this, Player_Action_8085063C, 1);
                         this->stateFlags1 |= PLAYER_STATE1_IN_ITEM_CS | PLAYER_STATE1_IN_CUTSCENE;
                         Player_AnimPlayOnce(play, this, Player_GetIdleAnim(this));
-                        func_80835EA4(play, 4);
+                        Player_SetTurnAroundCameraForPlayer(play, this, 4);
                     }
 
                     func_80832224(this);
@@ -7127,10 +7189,14 @@ s32 Player_ActionHandler_13(Player* this, PlayState* play) {
                     Player_SetupActionPreserveItemAction(play, this, Player_Action_8084E3C4, 0);
                     Player_AnimPlayOnceAdjusted(play, this, &gPlayerAnim_link_normal_okarina_start);
                     this->stateFlags2 |= PLAYER_STATE2_OCARINA_PLAYING;
-                    func_80835EA4(play, (this->unk_6A8 != NULL) ? 0x5B : 0x5A);
+                    Player_SetTurnAroundCameraForPlayer(play, this, (this->unk_6A8 != NULL) ? 0x5B : 0x5A);
                     if (this->unk_6A8 != NULL) {
                         this->stateFlags2 |= PLAYER_STATE2_PLAY_FOR_ACTOR;
-                        Camera_SetParam(Play_GetCamera(play, 0), 8, this->unk_6A8);
+                        Camera* ocarinaCam = Player_GetCameraForPlayerOrMain(play, this);
+
+                        if (ocarinaCam != NULL) {
+                            Camera_SetParam(ocarinaCam, 8, this->unk_6A8);
+                        }
                     }
                 }
             } else if (func_8083AD4C(play, this)) {
@@ -7192,6 +7258,10 @@ s32 Player_ActionHandler_Talk(Player* this, PlayState* play) {
             // (though, `lockOnActor` may be NULL at this point).
             cUpTalkActor = lockOnActor;
         }
+    }
+
+    if (LocalMP_IsAnotherPlayerTalking(play, this)) {
+        return false;
     }
 
     if (GameInteractor_Should(VB_SPEAK, (talkOfferActor != NULL) || (cUpTalkActor != NULL))) {
@@ -7259,7 +7329,7 @@ s32 Player_ActionHandler_Talk(Player* this, PlayState* play) {
 
 s32 func_8083B8F4(Player* this, PlayState* play) {
     if (!(this->stateFlags1 & (PLAYER_STATE1_CARRYING_ACTOR | PLAYER_STATE1_ON_HORSE)) &&
-        Camera_CheckValidMode(Play_GetCamera(play, 0), 6)) {
+        Player_CameraAllowsMode(play, this, 6)) {
         if ((this->actor.bgCheckFlags & 1) ||
             (func_808332B8(this) && (this->actor.yDistToWater < this->ageProperties->unk_2C))) {
             this->unk_6AD = 1;
@@ -7491,7 +7561,7 @@ s32 Player_ActionHandler_11(Player* this, PlayState* play) {
     LinkAnimationHeader* anim;
     f32 frame;
 
-    if ((play->shootingGalleryStatus == 0) && (this->currentShield != PLAYER_SHIELD_NONE) &&
+    if ((Player_GetGalleryStatus(play, this) == 0) && (this->currentShield != PLAYER_SHIELD_NONE) &&
         CHECK_BTN_ALL(sControlInput->cur.button, BTN_R) &&
         (Player_IsChildWithHylianShield(this) ||
          (!Player_FriendlyLockOnOrParallel(this) && (this->focusActor == NULL)))) {
@@ -7618,6 +7688,11 @@ s32 func_8083C6B8(PlayState* play, Player* this) {
             Vec3f rodCheckPos = this->actor.world.pos;
 
             rodCheckPos.y += 50.0f;
+
+            if (!Player_CanFish(play, this)) {
+                Sfx_PlaySfxCentered(NA_SE_SY_ERROR);
+                return 0;
+            }
 
             if (CVarGetInteger(CVAR_ENHANCEMENT("HoverFishing"), 0)
                     ? 0
@@ -8229,7 +8304,7 @@ s32 Player_ActionHandler_3(Player* this, PlayState* play) {
         Player_StartAnimMovement(play, this, 0x9B);
         this->actor.parent = this->rideActor;
         func_80832224(this);
-        Actor_DisableLens(play);
+        Actor_DisableLens(play, this);
         return 1;
     }
 
@@ -8393,7 +8468,7 @@ s32 Player_ActionHandler_2(Player* this, PlayState* play) {
                     if (!(this->stateFlags2 & PLAYER_STATE2_UNDERWATER) || (this->currentBoots == PLAYER_BOOTS_IRON)) {
                         Player_SetupWaitForPutAway(play, this, func_8083A434);
                         Player_AnimPlayOnceAdjusted(play, this, &gPlayerAnim_link_demo_get_itemB);
-                        func_80835EA4(play, 9);
+                        Player_SetTurnAroundCameraForPlayer(play, this, 9);
                     }
 
                     this->stateFlags1 |=
@@ -8448,7 +8523,7 @@ s32 Player_ActionHandler_2(Player* this, PlayState* play) {
                         Player_AnimPlayOnceAdjusted(play, this, this->ageProperties->unk_98);
                         Player_StartAnimMovement(play, this, 0x28F);
                         chest->unk_1F4 = 1;
-                        Camera_ChangeSetting(Play_GetCamera(play, 0), CAM_SET_SLOW_CHEST_CS);
+                        Player_ChangeCameraSetting(play, this, CAM_SET_SLOW_CHEST_CS);
                     } else {
                         Player_AnimPlayOnce(play, this, &gPlayerAnim_link_normal_box_kick);
                         chest->unk_1F4 = -1;
@@ -8663,12 +8738,6 @@ s32 Player_TryEnteringCrawlspace(Player* this, PlayState* play, u32 interactWall
     f32 zVertex2;
     s32 i;
 
-    // Local multiplayer: only Player 1 (controller port 1) may use crawlspaces.
-    // Players 2-4 are blocked regardless of the "Secondary Players Load Areas" setting.
-    if (this->controllerPort != 1) {
-        return false;
-    }
-
     if (!LINK_IS_ADULT && !(this->stateFlags1 & PLAYER_STATE1_IN_WATER) && (interactWallFlags & 0x30)) {
         if (!GameInteractor_Should(VB_CRAWL, true)) {
             return false;
@@ -8731,14 +8800,10 @@ s32 Player_TryEnteringCrawlspace(Player* this, PlayState* play, u32 interactWall
                 this->actor.world.pos.z = zVertex1 + (distToInteractWall * wallPolyNormZ);
                 func_80832224(this);
                 this->actor.prevPos = this->actor.world.pos;
-                if (GameInteractor_Should(VB_CRAWL_SPEED_ENTER, true)) {
+                if (GameInteractor_Should(VB_CRAWL_SPEED_ENTER, true, this)) {
                     Player_AnimPlayOnce(play, this, &gPlayerAnim_link_child_tunnel_start);
                 }
                 Player_StartAnimMovement(play, this, 0x9D);
-
-                // Local multiplayer: once Player 1 finishes crawling, notify the
-                // multiplayer system so all other players are teleported to him.
-                LocalMP_NotifyPlayer1CrawlspaceEntered();
                 return true;
             }
         }
@@ -8799,6 +8864,25 @@ s32 func_8083F524(PlayState* play, Player* this) {
 }
 
 /**
+ * Alone, a short scene shows Link getting out of the hole. With several players that would take the screen away from
+ * everybody else, so only the crawling player's own camera returns to what it was before.
+ */
+void Player_LeaveCrawlspaceCamera(PlayState* play, Player* this, s16 csId) {
+    Camera* camera;
+
+    if (Player_GetLocalMultiplayerPlayerCount() <= 1) {
+        OnePointCutscene_Init(play, csId, 999, NULL, MAIN_CAM);
+        return;
+    }
+
+    camera = Player_GetCameraForPlayerOrMain(play, this);
+    if ((camera != NULL) && (camera->player == this)) {
+        Camera_InitPlayerSettings(camera, this);
+        Camera_ChangeSetting(camera, CAM_SET_NORMAL0);
+    }
+}
+
+/**
  * Two exit walls are placed at each end of the crawlspace, separate to the two entrance walls used to enter the
  * crawlspace. These front and back exit walls are further into the crawlspace than the front and
  * back entrance walls. When player interacts with either of these two interior exit walls, start the leaving-crawlspace
@@ -8820,13 +8904,13 @@ s32 Player_TryLeavingCrawlspace(Player* this, PlayState* play) {
         if (ABS(yawToWall) > 0x4000) {
             Player_SetupAction(play, this, Player_Action_8084C81C, 0);
 
-            if (GameInteractor_Should(VB_CRAWL_SPEED_EXIT, true)) {
+            if (GameInteractor_Should(VB_CRAWL_SPEED_EXIT, true, this)) {
                 if (this->linearVelocity > 0.0f) {
                     // Leaving a crawlspace forwards
                     this->actor.shape.rot.y = this->actor.wallYaw + 0x8000;
                     Player_AnimPlayOnce(play, this, &gPlayerAnim_link_child_tunnel_end);
                     Player_StartAnimMovement(play, this, 0x9D);
-                    OnePointCutscene_Init(play, 9601, 999, NULL, MAIN_CAM);
+                    Player_LeaveCrawlspaceCamera(play, this, 9601);
                 } else {
                     // Leaving a crawlspace backwards
                     this->actor.shape.rot.y = this->actor.wallYaw;
@@ -8834,7 +8918,7 @@ s32 Player_TryLeavingCrawlspace(Player* this, PlayState* play) {
                                          Animation_GetLastFrame(&gPlayerAnim_link_child_tunnel_start), 0.0f,
                                          ANIMMODE_ONCE, 0.0f);
                     Player_StartAnimMovement(play, this, 0x9D);
-                    OnePointCutscene_Init(play, 9602, 999, NULL, MAIN_CAM);
+                    Player_LeaveCrawlspaceCamera(play, this, 9602);
                 }
             }
 
@@ -10082,7 +10166,7 @@ void Player_Action_8084279C(Player* this, PlayState* play) {
         }
 
         this->actor.flags &= ~ACTOR_FLAG_TALK;
-        func_8005B1A4(Play_GetCamera(play, 0));
+        Player_EndCameraItemMode(play, this);
     }
 }
 
@@ -10552,9 +10636,110 @@ void Player_Action_80843A38(Player* this, PlayState* play) {
 
 static Vec3f D_808545E4 = { 0.0f, 0.0f, 5.0f };
 
+/** Lying on the ground, waiting for a partner to help. */
+static s32 Player_IsWaitingForRevive(PlayState* play, Player* this) {
+    return (play->gameOverCtx.state == GAMEOVER_INACTIVE) && (this->stateFlags1 & PLAYER_STATE1_DEAD) &&
+           ((this->actionFunc == Player_Action_80843CEC) || (this->actionFunc == Player_Action_8084E368)) &&
+           (this->av1.actionVar1 == 0) && (this->av2.actionVar2 == 0) &&
+           (this->skelAnime.curFrame >= this->skelAnime.endFrame);
+}
+
+static s32 Player_CanReachFallen(Player* this, Player* fallen) {
+    f32 maxDistY = ((this->stateFlags1 | fallen->stateFlags1) & PLAYER_STATE1_IN_WATER) ? 120.0f : 50.0f;
+
+    return (Math_Vec3f_DistXZ(&this->actor.world.pos, &fallen->actor.world.pos) < 70.0f) &&
+           (fabsf(this->actor.world.pos.y - fallen->actor.world.pos.y) < maxDistY);
+}
+
+/** The closest knocked out partner this player could help up right now, or NULL. */
+static Player* Player_FindPartnerToRevive(PlayState* play, Player* this) {
+    Actor* actor;
+    Player* best = NULL;
+    f32 bestDist = 0.0f;
+
+    if (Player_InBlockingCsMode(play, this) || (play->msgCtx.msgMode != MSGMODE_NONE) ||
+        (Player_GetCarrier(this) != NULL) ||
+        (this->stateFlags1 &
+         (PLAYER_STATE1_HANGING_OFF_LEDGE | PLAYER_STATE1_CLIMBING_LEDGE | PLAYER_STATE1_CLIMBING_LADDER |
+          PLAYER_STATE1_CARRYING_ACTOR | PLAYER_STATE1_ON_HORSE | PLAYER_STATE1_FIRST_PERSON | PLAYER_STATE1_TALKING |
+          PLAYER_STATE1_GETTING_ITEM | PLAYER_STATE1_IN_ITEM_CS)) ||
+        (this->stateFlags2 & (PLAYER_STATE2_CRAWLING | PLAYER_STATE2_GRABBED_BY_ENEMY)) ||
+        (!(this->actor.bgCheckFlags & 1) && !(this->stateFlags1 & PLAYER_STATE1_IN_WATER))) {
+        return NULL;
+    }
+
+    for (actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; actor != NULL; actor = actor->next) {
+        Player* fallen = (Player*)actor;
+        f32 dist;
+
+        if ((actor->id != ACTOR_PLAYER) || (actor->update == NULL) || (fallen == this) ||
+            !Player_IsWaitingForRevive(play, fallen) || !Player_CanReachFallen(this, fallen)) {
+            continue;
+        }
+        dist = Math_Vec3f_DistXYZ(&this->actor.world.pos, &actor->world.pos);
+        if ((best == NULL) || (dist < bestDist)) {
+            best = fallen;
+            bestDist = dist;
+        }
+    }
+    return best;
+}
+
+/** Tapping A next to a knocked out partner helps them up. The button press does nothing else then. */
+static void Player_TryRevivePartner(PlayState* play, Player* this) {
+    Player* fallen;
+
+    if ((this->actor.category != ACTORCAT_PLAYER) || !CHECK_BTN_ALL(sControlInput->press.button, BTN_A) ||
+        ((fallen = Player_FindPartnerToRevive(play, this)) == NULL)) {
+        return;
+    }
+    sControlInput->press.button &= ~BTN_A;
+    fallen->av2.actionVar2 = 4;
+    Player_PlaySfx(fallen, NA_SE_EV_FIATY_HEAL - SFX_FLAG);
+}
+
+/** Sparkles show where somebody lies: white ones, and many green ones while a partner is close enough to help. */
+static void Player_DrawAttentionToFallen(PlayState* play, Player* this) {
+    static Vec3f sVelocity = { 0.0f, 1.5f, 0.0f };
+    static Vec3f sAccel = { 0.0f, 0.05f, 0.0f };
+    static Color_RGBA8 sWhite = { 255, 255, 255, 255 };
+    static Color_RGBA8 sWhiteEnv = { 120, 160, 255, 0 };
+    static Color_RGBA8 sGreen = { 220, 255, 180, 255 };
+    static Color_RGBA8 sGreenEnv = { 0, 255, 60, 0 };
+    Player* partner = LocalMP_GetStandingPartner(play, this);
+    s32 inReach = (partner != NULL) && Player_CanReachFallen(partner, this);
+    Vec3f pos = this->actor.world.pos;
+
+    if ((play->gameplayFrames % (inReach ? 2 : 8)) != 0) {
+        return;
+    }
+    pos.x += Rand_CenteredFloat(50.0f);
+    pos.y += 5.0f + Rand_ZeroFloat(15.0f);
+    pos.z += Rand_CenteredFloat(50.0f);
+    EffectSsKiraKira_SpawnDispersed(play, &pos, &sVelocity, &sAccel, inReach ? &sGreen : &sWhite,
+                                    inReach ? &sGreenEnv : &sWhiteEnv, 2500, 20);
+}
+
 void func_80843AE8(PlayState* play, Player* this) {
+    // Knocked out while somebody else is still standing: stay down until a partner comes over and presses A (see
+    // Player_TryRevivePartner). Once the last one is down the game is over for everybody.
+    s32 knockedOut = (play->gameOverCtx.state == GAMEOVER_INACTIVE) && !this->av1.actionVar1;
+
+    if (knockedOut && (this->av2.actionVar2 == 0)) {
+        if ((LocalMP_GetPlayerCount() <= 1) || (!this->isSecondPlayer && (play->csCtx.state != CS_STATE_IDLE))) {
+            // Nobody is left who could help, or a story scene needs player 1 on their feet.
+            this->av2.actionVar2 = 1;
+        } else if (LocalMP_GetStandingPartner(play, this) != NULL) {
+            Player_DrawAttentionToFallen(play, this);
+            return;
+        }
+    }
+
     if (this->av2.actionVar2 != 0) {
         if (this->av2.actionVar2 > 0) {
+            if (!knockedOut && !this->av1.actionVar1) {
+                return;
+            }
             this->av2.actionVar2--;
             if (this->av2.actionVar2 == 0) {
                 if (this->stateFlags1 & PLAYER_STATE1_IN_WATER) {
@@ -10565,7 +10750,19 @@ void func_80843AE8(PlayState* play, Player* this) {
                     LinkAnimation_Change(play, &this->skelAnime, &gPlayerAnim_link_derth_rebirth, 1.0f, 99.0f,
                                          Animation_GetLastFrame(&gPlayerAnim_link_derth_rebirth), ANIMMODE_ONCE, 0.0f);
                 }
-                if (this->isSecondPlayer) {
+                if (knockedOut) {
+                    s16* health = Player_GetHealthPtr(this);
+
+                    s16 revivedHealth =
+                        CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.ReviveHearts"), 3) * FULL_HEART_HEALTH;
+
+                    revivedHealth = CLAMP(revivedHealth, FULL_HEART_HEALTH, MAX_HEALTH);
+                    Health_ChangeBy(play, revivedHealth, this);
+                    if (*health <= 0) {
+                        // One-hit KO mode doesn't let anybody gain health.
+                        *health = MIN(revivedHealth, Health_GetCapacityForPlayer(this));
+                    }
+                } else if (this->isSecondPlayer) {
                     Health_ChangeBy(play, MAX_HEALTH, this);
                 } else {
                     gSaveContext.healthAccumulator = MAX_HEALTH;
@@ -10580,14 +10777,16 @@ void func_80843AE8(PlayState* play, Player* this) {
                 func_80853080(this, play);
             }
             this->unk_A87 = 20;
-            Player_SetInvulnerability(this, -20);
+            Player_SetInvulnerability(this, knockedOut ? -80 : -20);
             func_800F47FC();
         }
     } else if (this->av1.actionVar1 != 0) {
         this->av2.actionVar2 = 60;
         Player_SpawnFairy(play, this, &this->actor.world.pos, &D_808545E4, FAIRY_REVIVE_DEATH);
         Player_PlaySfx(this, NA_SE_EV_FIATY_HEAL - SFX_FLAG);
-        OnePointCutscene_Init(play, 9908, 125, &this->actor, MAIN_CAM);
+        if (LocalMP_GetStandingPartner(play, this) == NULL) {
+            OnePointCutscene_Init(play, 9908, 125, &this->actor, MAIN_CAM);
+        }
     } else if (play->gameOverCtx.state == GAMEOVER_DEATH_WAIT_GROUND) {
         play->gameOverCtx.state = GAMEOVER_DEATH_DELAY_MENU;
         if (!CVarGetInteger(CVAR_ENHANCEMENT("PersistentMasks"), 0)) {
@@ -11458,7 +11657,7 @@ void Player_Action_80845CA4(Player* this, PlayState* play) {
 
             if ((this->av2.actionVar2 == 0) ||
                 ((temp == 0) && (this->linearVelocity == 0.0f) &&
-                 ((playerCam == NULL) || (playerCam->unk_14C & 0x10)))) {
+                 (this->isSecondPlayer || (playerCam == NULL) || (playerCam->unk_14C & 0x10)))) {
 
                 if (playerCam != NULL) {
                     func_8005B1A4(playerCam);
@@ -11913,6 +12112,20 @@ void Player_StartMode_Grotto(PlayState* play, Player* this) {
     OnePointCutscene_Init(play, 5110, 40, &this->actor, MAIN_CAM);
 }
 
+// Local multiplayer: whether this player is still in the jump out of a grotto hole.
+s32 Player_IsGrottoExitJump(Player* this) {
+    return (this != NULL) && (this->actionFunc == Player_Action_8084F9C0);
+}
+
+// Local multiplayer: the same jump out of the grotto hole player 1 gets from Player_StartMode_Grotto, so that a player
+// who appears on the hole is carried off it instead of dropping straight back in. No one-point camera and no
+// cutscene state: those belong to player 1.
+void Player_LocalMPStartGrottoExit(PlayState* play, Player* this) {
+    func_808389E8(this, &gPlayerAnim_link_normal_jump, 12.0f, play);
+    Player_SetupAction(play, this, Player_Action_8084F9C0, 0);
+    this->fallStartHeight = this->actor.world.pos.y;
+}
+
 void Player_StartMode_KnockedOver(PlayState* play, Player* this) {
     func_80837C0C(play, this, PLAYER_HIT_RESPONSE_KNOCKBACK_LARGE, 2.0f, 2.0f, this->actor.shape.rot.y + 0x8000, 0);
 }
@@ -11926,13 +12139,23 @@ void Player_StartMode_WarpSong(PlayState* play, Player* this) {
 Actor* Player_SpawnMagicSpell(PlayState* play, Player* this, s32 spell) {
     static s16 sMagicSpellActorIds[] = { ACTOR_MAGIC_WIND, ACTOR_MAGIC_DARK, ACTOR_MAGIC_FIRE };
     Actor* spellActor = Actor_Spawn(&play->actorCtx, play, sMagicSpellActorIds[spell], this->actor.world.pos.x,
-                                    this->actor.world.pos.y, this->actor.world.pos.z, 0, 0, 0, 0);
+                                    this->actor.world.pos.y, this->actor.world.pos.z, 0, 0,
+                                    this->isSecondPlayer ? this->controllerPort : 1, 0);
 
     if (spellActor != NULL) {
         spellActor->home.rot.z = this->isSecondPlayer ? this->controllerPort : 1;
     }
 
     return spellActor;
+}
+
+/** Somebody who just entered an area brings along the Nayru's Love that still had time left. */
+void Player_RestoreNayrusLove(PlayState* play, Player* this) {
+    if (*Magic_GetNayrusLoveTimer(this->isSecondPlayer ? this->controllerPort : 1) != 0) {
+        Magic_SetStateForPlayer(this, MAGIC_STATE_METER_FLASH_1);
+        Player_SpawnMagicSpell(play, this, 1);
+        this->stateFlags3 &= ~PLAYER_STATE3_RESTORE_NAYRUS_LOVE;
+    }
 }
 
 void Player_StartMode_FaroresWind(PlayState* play, Player* this) {
@@ -12012,7 +12235,9 @@ void Player_Init(Actor* thisx, PlayState* play2) {
     s32 respawnFlag;
     s32 respawnMode;
 
-    play->shootingGalleryStatus = play->bombchuBowlingStatus = 0;
+    if ((thisx->params & 0x8000) == 0) {
+        play->shootingGalleryStatus = play->bombchuBowlingStatus = 0;
+    }
 
     play->playerInit = Player_InitCommon;
     play->playerUpdate = Player_UpdateCommon;
@@ -12057,6 +12282,17 @@ void Player_Init(Actor* thisx, PlayState* play2) {
     // get item objects is 0x2000 (see the assert in func_8083AE40), and the maximum size for
     // title cards is 0x1000 * LANGUAGE_MAX since each title card image includes all languages.
     this->giObjectSegment = (void*)(((uintptr_t)ZELDA_ARENA_MALLOC_DEBUG(0x3008) + 8) & ~0xF);
+
+    if (this->isSecondPlayer) {
+        // Other local players join next to player 1 after the scene has started. Everything below is about the
+        // scene's entrance (respawn point, title card, entrance animation) and must only ever run for player 1.
+        // (PLAYER_START_MODE_IDLE isn't idle: it walks forward, possibly off a ledge or into a wall.)
+        func_80853080(this, play);
+        this->naviActor = Player_SpawnFairy(play, this, &thisx->world.pos, &D_80854778, FAIRY_NAVI);
+        // Which player this is gets decided after this; `Player_UpdateCommon` brings their Nayru's Love back.
+        this->stateFlags3 |= PLAYER_STATE3_RESTORE_NAYRUS_LOVE;
+        return;
+    }
 
     respawnFlag = gSaveContext.respawnFlag;
 
@@ -12132,10 +12368,9 @@ void Player_Init(Actor* thisx, PlayState* play2) {
         }
     }
 
-    if (gSaveContext.nayrusLoveTimer != 0) {
-        Magic_SetStateForPlayer(this, MAGIC_STATE_METER_FLASH_1);
-        Player_SpawnMagicSpell(play, this, 1);
-        this->stateFlags3 &= ~PLAYER_STATE3_RESTORE_NAYRUS_LOVE;
+    // Players 2-4 only learn their number after this (see LocalMP_SpawnPlayer).
+    if (!this->isSecondPlayer) {
+        Player_RestoreNayrusLove(play, this);
     }
 
     if (gSaveContext.entranceSound != 0) {
@@ -12212,7 +12447,7 @@ static f32 D_80854784[] = { 120.0f, 240.0f, 360.0f };
  */
 void Player_UpdateInterface(PlayState* play, Player* this) {
     if ((Message_GetState(&play->msgCtx) == TEXT_STATE_NONE) && (this->actor.category == ACTORCAT_PLAYER) &&
-        !this->isSecondPlayer) {
+        (this->controllerPort == LocalMP_GetLeaderPort())) {
         Actor* heldActor = this->heldActor;
         Actor* interactRangeActor = this->interactRangeActor;
         s32 sp24;
@@ -12221,7 +12456,9 @@ void Player_UpdateInterface(PlayState* play, Player* this) {
         s32 doAction = DO_ACTION_NONE;
 
         if (!Player_InBlockingCsMode(play, this)) {
-            if (this->stateFlags1 & PLAYER_STATE1_FIRST_PERSON) {
+            if (Player_FindPartnerToRevive(play, this) != NULL) {
+                doAction = DO_ACTION_CHECK;
+            } else if (this->stateFlags1 & PLAYER_STATE1_FIRST_PERSON) {
                 doAction = DO_ACTION_RETURN;
             } else if ((this->heldItemAction == PLAYER_IA_FISHING_POLE) && (this->unk_860 != 0)) {
                 if (this->unk_860 == 2) {
@@ -12484,7 +12721,7 @@ void Player_ProcessSceneCollision(PlayState* play, Player* this) {
             }
         }
 
-        if ((this->actor.category == ACTORCAT_PLAYER) && !this->isSecondPlayer) {
+        if ((this->actor.category == ACTORCAT_PLAYER) && (this->controllerPort == LocalMP_GetLeaderPort())) {
             Audio_SetCodeReverb(SurfaceType_GetEcho(&play->colCtx, floorPoly, this->actor.floorBgId));
 
             if (this->actor.floorBgId == BGCHECK_SCENE) {
@@ -12734,6 +12971,53 @@ void Player_ProcessSceneCollision(PlayState* play, Player* this) {
     }
 }
 
+/** The music follows the whole party: whether anybody but `this` is on the move. */
+static s32 Player_IsAnotherPlayerMoving(PlayState* play, Player* this) {
+    Actor* other;
+
+    for (other = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; other != NULL; other = other->next) {
+        if ((other->id == ACTOR_PLAYER) && (other->update != NULL) && (other != &this->actor) &&
+            (((Player*)other)->linearVelocity != 0.0f)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Whether there is an enemy to play battle music for, and how far the closest player is from it. */
+static s32 Player_IsEnemyNearAnyone(PlayState* play, f32* dist) {
+    Actor* enemy = play->actorCtx.targetCtx.bgmEnemy;
+    Actor* other;
+
+    if (enemy != NULL) {
+        *dist = sqrtf(enemy->xyzDistToPlayerSq);
+    }
+
+    if ((LocalMP_GetPlayerCount() > 1) && !Player_InCsMode(play)) {
+        f32 best = (enemy != NULL) ? *dist : 500.0f;
+
+        for (enemy = play->actorCtx.actorLists[ACTORCAT_ENEMY].head; enemy != NULL; enemy = enemy->next) {
+            if ((enemy->update == NULL) ||
+                !CHECK_FLAG_ALL(enemy->flags, ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_HOSTILE)) {
+                continue;
+            }
+            for (other = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; other != NULL; other = other->next) {
+                if ((other->id == ACTOR_PLAYER) && ((Player*)other)->isSecondPlayer && (other->update != NULL)) {
+                    f32 otherDist = Math_Vec3f_DistXYZ(&other->world.pos, &enemy->world.pos);
+
+                    if (otherDist < best) {
+                        best = otherDist;
+                        play->actorCtx.targetCtx.bgmEnemy = enemy;
+                    }
+                }
+            }
+        }
+        *dist = best;
+    }
+
+    return play->actorCtx.targetCtx.bgmEnemy != NULL;
+}
+
 void Player_UpdateCamAndSeqModes(PlayState* play, Player* this) {
     u8 seqMode;
     s32 pad;
@@ -12830,9 +13114,16 @@ void Player_UpdateCamAndSeqModes(PlayState* play, Player* this) {
             seqMode = SEQ_MODE_STILL;
         }
 
-        if (!this->isSecondPlayer && (play->actorCtx.targetCtx.bgmEnemy != NULL)) {
-            seqMode = SEQ_MODE_ENEMY;
-            Audio_SetBgmEnemyVolume(sqrtf(play->actorCtx.targetCtx.bgmEnemy->xyzDistToPlayerSq));
+        if (!this->isSecondPlayer) {
+            f32 enemyDist = 0.0f;
+
+            if ((seqMode == SEQ_MODE_STILL) && Player_IsAnotherPlayerMoving(play, this)) {
+                seqMode = SEQ_MODE_DEFAULT;
+            }
+            if (Player_IsEnemyNearAnyone(play, &enemyDist)) {
+                seqMode = SEQ_MODE_ENEMY;
+                Audio_SetBgmEnemyVolume(enemyDist);
+            }
         }
 
         if (!this->isSecondPlayer && (play->sceneNum != SCENE_FISHING_POND)) {
@@ -13074,6 +13365,8 @@ void Player_UpdateCommon(Player* this, PlayState* play, Input* input) {
 
     sControlInput = input;
 
+    Player_TryRevivePartner(play, this);
+
     if (this->isSecondPlayer) {
         s32 expectedShield = SHIELD_EQUIP_TO_PLAYER(CUR_EQUIP_VALUE(EQUIP_TYPE_SHIELD));
         s32 expectedTunic = TUNIC_EQUIP_TO_PLAYER(CUR_EQUIP_VALUE(EQUIP_TYPE_TUNIC));
@@ -13125,7 +13418,7 @@ void Player_UpdateCommon(Player* this, PlayState* play, Input* input) {
     Player_UpdateZTargeting(this, play);
 
     if (this->heldItemAction == PLAYER_IA_DEKU_STICK &&
-        GameInteractor_Should(VB_DEKU_STICK_BE_ON_FIRE, this->unk_860 != 0)) {
+        GameInteractor_Should(VB_DEKU_STICK_BE_ON_FIRE, this->unk_860 != 0, this)) {
         Player_UpdateBurningDekuStick(play, this);
     } else if ((this->heldItemAction == PLAYER_IA_FISHING_POLE) && (this->unk_860 < 0)) {
         this->unk_860++;
@@ -13139,11 +13432,25 @@ void Player_UpdateCommon(Player* this, PlayState* play, Input* input) {
         Player_UpdateBodyBurn(play, this);
     }
 
-    if ((this->stateFlags3 & PLAYER_STATE3_RESTORE_NAYRUS_LOVE) && (gSaveContext.nayrusLoveTimer != 0) &&
-        (Magic_GetStateForPlayer(this) == MAGIC_STATE_IDLE)) {
-        Magic_SetStateForPlayer(this, MAGIC_STATE_METER_FLASH_1);
-        Player_SpawnMagicSpell(play, this, 1);
-        this->stateFlags3 &= ~PLAYER_STATE3_RESTORE_NAYRUS_LOVE;
+    if (this->stateFlags3 & PLAYER_STATE3_RESTORE_NAYRUS_LOVE) {
+        s32 port = this->isSecondPlayer ? this->controllerPort : 1;
+
+        if (*Magic_GetNayrusLoveTimer(port) == 0) {
+            this->stateFlags3 &= ~PLAYER_STATE3_RESTORE_NAYRUS_LOVE;
+        } else if ((Magic_GetStateForPlayer(this) == MAGIC_STATE_IDLE) ||
+                   (this->isSecondPlayer && (Magic_GetStateForPlayer(this) == MAGIC_STATE_METER_FLASH_1))) {
+            Actor* spell = play->actorCtx.actorLists[ACTORCAT_ITEMACTION].head;
+
+            while ((spell != NULL) &&
+                   !((spell->id == ACTOR_MAGIC_DARK) && (spell->update != NULL) && (spell->home.rot.z == port))) {
+                spell = spell->next;
+            }
+            Magic_SetStateForPlayer(this, MAGIC_STATE_METER_FLASH_1);
+            if (spell == NULL) {
+                Player_SpawnMagicSpell(play, this, 1);
+            }
+            this->stateFlags3 &= ~PLAYER_STATE3_RESTORE_NAYRUS_LOVE;
+        }
     }
 
     if (this->stateFlags2 & PLAYER_STATE2_PAUSE_MOST_UPDATING) {
@@ -13314,7 +13621,9 @@ void Player_UpdateCommon(Player* this, PlayState* play, Input* input) {
         if (!Player_InBlockingCsMode(play, this) && !(this->stateFlags2 & PLAYER_STATE2_CRAWLING)) {
             func_8083D53C(play, this);
 
-            if ((this->actor.category == ACTORCAT_PLAYER) && (*Player_GetHealthPtr(this) == 0)) {
+            // Whoever was down when the party left an area lies down again in the next one, once everybody is there.
+            if ((this->actor.category == ACTORCAT_PLAYER) && (*Player_GetHealthPtr(this) == 0) &&
+                (this->isSecondPlayer || LocalMP_IsPartyComplete(play))) {
                 if (this->stateFlags1 &
                     (PLAYER_STATE1_HANGING_OFF_LEDGE | PLAYER_STATE1_CLIMBING_LEDGE | PLAYER_STATE1_CLIMBING_LADDER)) {
                     func_80832440(play, this);
@@ -13361,6 +13670,17 @@ void Player_UpdateCommon(Player* this, PlayState* play, Input* input) {
             }
         } else {
             this->prevCsAction = 0;
+
+            // Local multiplayer: release a player left parked in the cutscene action with no csAction.
+            // `Player_Action_CsAction` only ever leaves via a csAction handler (normally csAction 7 ->
+            // func_80852944), and csAction 0 has no handler, so this state never resolves on its own.
+            // It happens when a player's csAction is cleared without going through func_80852944, e.g.
+            // the secondary-player cutscene suppression in Player_Update zeroing csAction (including the
+            // final csAction 7, which is usually sent while csCtx is still in its STOP state).
+            if ((this->actionFunc == Player_Action_CsAction) &&
+                !(this->stateFlags1 & (PLAYER_STATE1_LOADING | PLAYER_STATE1_DEAD))) {
+                func_80852944(play, this, NULL);
+            }
 
             // Recover from stale cutscene lock for the main player after cutscene exit.
             if (!this->isSecondPlayer && (play->csCtx.state == CS_STATE_IDLE) &&
@@ -13533,6 +13853,11 @@ void Player_Update(Actor* thisx, PlayState* play) {
     Input* assignedInput = Player_GetAssignedInput(play, this);
     Actor* dog;
 
+    if (!this->isSecondPlayer && (Play_InCsMode(play) || (play->msgCtx.msgMode != MSGMODE_NONE) ||
+                                  (play->gameplayFrames < sLastBusyFrame))) {
+        sLastBusyFrame = play->gameplayFrames;
+    }
+
     LocalMP_SetCameraActionPlayer(this);
 
     if (Player_UpdateNoclip(this, play)) {
@@ -13568,6 +13893,11 @@ void Player_Update(Actor* thisx, PlayState* play) {
             this->csAction = 0;
             this->prevCsAction = 0;
             this->stateFlags1 &= ~PLAYER_STATE1_IN_CUTSCENE;
+            // Drop any pending "start cutscene action" request (set from a csAction we just discarded),
+            // so Player_StartCsAction can't move this player into Player_Action_CsAction with csAction 0.
+            if (this->unk_6AD == 3) {
+                this->unk_6AD = 0;
+            }
             Player_ZeroSpeedXZ(this);
         }
 
@@ -13583,6 +13913,11 @@ void Player_Update(Actor* thisx, PlayState* play) {
         }
 
         Player_HandleOriginalMultiplayerItemCycle(this, play, &sp44);
+        if ((this->actor.category == ACTORCAT_PLAYER) &&
+            Interface_IsRadialQuickMenuHoldingPlayer(play, this->isSecondPlayer ? this->controllerPort : 1)) {
+            // The stick and the buttons pick an item.
+            memset(&sp44, 0, sizeof(sp44));
+        }
 
         if (CVarGetFloat(CVAR_CHEAT("SpeedModifier.Value"), 1.0f) != 1.0f &&
             CVarGetInteger(CVAR_CHEAT("SpeedModifier.SpeedToggle"), 0)) {
@@ -13697,7 +14032,11 @@ typedef struct BunnyEarKinematics {
     /* 0x6 */ Vec3s angVel;
 } BunnyEarKinematics; // size = 0xC
 
-static BunnyEarKinematics sBunnyEarKinematics;
+static BunnyEarKinematics sBunnyEarKinematics[4];
+
+static BunnyEarKinematics* Player_GetBunnyEars(Player* this) {
+    return &sBunnyEarKinematics[CLAMP(this->controllerPort, 1, 4) - 1];
+}
 
 static Gfx* sMaskDlists[PLAYER_MASK_MAX - 1] = {
     gLinkChildKeatonMaskDL, gLinkChildSkullMaskDL, gLinkChildSpookyMaskDL, gLinkChildBunnyHoodDL,
@@ -13726,22 +14065,23 @@ void Player_DrawGameplay(PlayState* play, Player* this, s32 lod, Gfx* cullDList,
 
         if (this->currentMask == PLAYER_MASK_BUNNY) {
             Vec3s earRot;
+            BunnyEarKinematics* ears = Player_GetBunnyEars(this);
 
             FrameInterpolation_RecordActorPosRotMatrix();
             gSPSegment(POLY_OPA_DISP++, 0x0B, bunnyEarMtx);
 
             // Right ear
-            earRot.x = sBunnyEarKinematics.rot.y + 0x3E2;
-            earRot.y = sBunnyEarKinematics.rot.z + 0xDBE;
-            earRot.z = sBunnyEarKinematics.rot.x - 0x348A;
+            earRot.x = ears->rot.y + 0x3E2;
+            earRot.y = ears->rot.z + 0xDBE;
+            earRot.z = ears->rot.x - 0x348A;
             Matrix_SetTranslateRotateYXZ(97.0f, -1203.0f - CVarGetFloat(CVAR_COSMETIC("BunnyHood.EarLength"), 0.0f),
                                          -240.0f - CVarGetFloat(CVAR_COSMETIC("BunnyHood.EarSpread"), 0.0f), &earRot);
             MATRIX_TOMTX(bunnyEarMtx++);
 
             // Left ear
-            earRot.x = sBunnyEarKinematics.rot.y - 0x3E2;
-            earRot.y = -0xDBE - sBunnyEarKinematics.rot.z;
-            earRot.z = sBunnyEarKinematics.rot.x - 0x348A;
+            earRot.x = ears->rot.y - 0x3E2;
+            earRot.y = -0xDBE - ears->rot.z;
+            earRot.z = ears->rot.x - 0x348A;
             Matrix_SetTranslateRotateYXZ(97.0f, -1203.0f - CVarGetFloat(CVAR_COSMETIC("BunnyHood.EarLength"), 0.0f),
                                          240.0f + CVarGetFloat(CVAR_COSMETIC("BunnyHood.EarSpread"), 0.0f), &earRot);
             MATRIX_TOMTX(bunnyEarMtx);
@@ -14060,7 +14400,7 @@ s16 func_8084ABD8(PlayState* play, Player* this, s32 arg2, s16 arg3) {
     }
 
     this->unk_6AE_rotFlags |= UNK6AE_ROT_FOCUS_Y;
-    return func_80836AB8(this, (play->shootingGalleryStatus != 0) || func_8002DD78(this) || func_808334B4(this)) - arg3;
+    return func_80836AB8(this, (Player_GetGalleryStatus(play, this) != 0) || func_8002DD78(this) || func_808334B4(this)) - arg3;
 }
 
 void func_8084AEEC(Player* this, f32* arg1, f32 arg2, s16 arg3) {
@@ -14252,7 +14592,7 @@ void Player_Action_8084B1D8(Player* this, PlayState* play) {
 }
 
 s32 func_8084B3CC(PlayState* play, Player* this) {
-    if (play->shootingGalleryStatus != 0) {
+    if (Player_GetGalleryStatus(play, this) != 0) {
         func_80832564(play, this);
         Player_SetupAction(play, this, Player_Action_8084FA54, 0);
 
@@ -14293,10 +14633,40 @@ s32 func_8084B4D4(PlayState* play, Player* this) {
     return 0;
 }
 
+static u8 sSilentTalkFrames[4];
+
 void Player_Action_Talk(Player* this, PlayState* play) {
     this->stateFlags2 |= PLAYER_STATE2_DISABLE_ROTATION_Z_TARGET;
 
     Player_UpdateUpperBody(this, play);
+
+    // With several players the end of a conversation can be missed, e.g. when the party changes rooms during it.
+    // Let go once there hasn't been any text for 5 seconds.
+    if ((LocalMP_GetPlayerCount() > 1) && (play->msgCtx.msgMode == MSGMODE_NONE) &&
+        (play->csCtx.state == CS_STATE_IDLE) && (play->activeCamera == MAIN_CAM) && (this->csAction == 0) &&
+        (play->transitionTrigger == TRANS_TRIGGER_OFF) && (this->controllerPort >= 1) && (this->controllerPort <= 4)) {
+        if (++sSilentTalkFrames[this->controllerPort - 1] >= 100) {
+            sSilentTalkFrames[this->controllerPort - 1] = 0;
+            this->actor.flags &= ~ACTOR_FLAG_TALK;
+            this->stateFlags1 &= ~(PLAYER_STATE1_TALKING | PLAYER_STATE1_IN_CUTSCENE);
+            this->stateFlags2 &= ~PLAYER_STATE2_LOCK_ON_WITH_SWITCH;
+            Player_EndCameraItemMode(play, this);
+            if (this->stateFlags1 & PLAYER_STATE1_ON_HORSE) {
+                s32 sp24 = this->av2.actionVar2;
+
+                func_8083A360(play, this);
+                this->av2.actionVar2 = sp24;
+            } else if (func_808332B8(this)) {
+                func_80838F18(play, this);
+            } else {
+                func_80853080(this, play);
+            }
+            this->textboxBtnCooldownTimer = 10;
+            return;
+        }
+    } else if ((this->controllerPort >= 1) && (this->controllerPort <= 4)) {
+        sSilentTalkFrames[this->controllerPort - 1] = 0;
+    }
 
     if (Message_GetState(&play->msgCtx) == TEXT_STATE_CLOSING) {
         this->actor.flags &= ~ACTOR_FLAG_TALK;
@@ -14305,7 +14675,7 @@ void Player_Action_Talk(Player* this, PlayState* play) {
             this->stateFlags2 &= ~PLAYER_STATE2_LOCK_ON_WITH_SWITCH;
         }
 
-        func_8005B1A4(Play_GetCamera(play, 0));
+        Player_EndCameraItemMode(play, this);
 
         if (!func_8084B4D4(play, this) && !func_8084B3CC(play, this) && !Player_StartCsAction(play, this)) {
             if ((this->talkActor != this->interactRangeActor) || !Player_ActionHandler_2(this, play)) {
@@ -14779,7 +15149,7 @@ void Player_Action_8084C760(Player* this, PlayState* play) {
 
             // player speed in a tunnel
             if (!Player_TryLeavingCrawlspace(this, play)) {
-                if (GameInteractor_Should(VB_CRAWL_SPEED_INCREASE, true)) {
+                if (GameInteractor_Should(VB_CRAWL_SPEED_INCREASE, true, this, sControlInput)) {
                     this->linearVelocity = sControlInput->rel.stick_y * 0.03f;
                 }
             }
@@ -15141,14 +15511,16 @@ void Player_Action_8084D3E4(Player* this, PlayState* play) {
         this->actor.parent = NULL;
         AREG(6) = 0;
 
-        if (Flags_GetEventChkInf(EVENTCHKINF_EPONA_OBTAINED) || (DREG(1) != 0)) {
+        // Where Epona is waiting is saved; the extra local multiplayer horses are not her.
+        if ((Flags_GetEventChkInf(EVENTCHKINF_EPONA_OBTAINED) || (DREG(1) != 0)) &&
+            !EnHorse_IsLocalMPExtraHorse(&rideActor->actor)) {
             gSaveContext.horseData.pos.x = rideActor->actor.world.pos.x;
             gSaveContext.horseData.pos.y = rideActor->actor.world.pos.y;
             gSaveContext.horseData.pos.z = rideActor->actor.world.pos.z;
             gSaveContext.horseData.angle = rideActor->actor.shape.rot.y;
         }
     } else {
-        Camera_ChangeSetting(Play_GetCamera(play, 0), CAM_SET_NORMAL0);
+        Player_ChangeCameraSetting(play, this, CAM_SET_NORMAL0);
 
         if (this->mountSide < 0) {
             D_808549C4[0].data = ANIMSFX_DATA(ANIMSFX_TYPE_LANDING, 40);
@@ -15406,7 +15778,7 @@ void func_8084DF6C(PlayState* play, Player* this) {
     this->stateFlags1 &= ~(PLAYER_STATE1_GETTING_ITEM | PLAYER_STATE1_CARRYING_ACTOR);
     this->getItemId = GI_NONE;
     this->getItemEntry = (GetItemEntry)GET_ITEM_NONE;
-    func_8005B1A4(Play_GetCamera(play, 0));
+    Player_EndCameraItemMode(play, this);
 }
 
 void func_8084DFAC(PlayState* play, Player* this) {
@@ -15559,7 +15931,7 @@ void Player_Action_8084E1EC(Player* this, PlayState* play) {
         if ((this->stateFlags1 & PLAYER_STATE1_GETTING_ITEM) && LinkAnimation_OnFrame(&this->skelAnime, 10.0f)) {
             func_808332F4(this, play);
             func_80832340(play, this);
-            func_80835EA4(play, 8);
+            Player_SetTurnAroundCameraForPlayer(play, this, 8);
         } else if (LinkAnimation_OnFrame(&this->skelAnime, 5.0f)) {
             Player_PlayVoiceSfx(this, NA_SE_VO_LI_BREATH_DRINK);
         }
@@ -15615,7 +15987,7 @@ void Player_Action_8084E3C4(Player* this, PlayState* play) {
     }
 
     if (play->msgCtx.ocarinaMode == OCARINA_MODE_04) {
-        func_8005B1A4(Play_GetCamera(play, 0));
+        Player_EndCameraItemMode(play, this);
 
         if ((this->talkActor != NULL) && (this->talkActor == this->unk_6A8)) {
             Player_StartTalkingImpl(play, this, this->talkActor);
@@ -15734,7 +16106,7 @@ void Player_Action_8084E6D4(Player* this, PlayState* play) {
             }
 
             this->av2.actionVar2 = 2;
-            func_80835EA4(play, 9);
+            Player_SetTurnAroundCameraForPlayer(play, this, 9);
         }
     } else {
         if (this->av2.actionVar2 == 0) {
@@ -16066,21 +16438,20 @@ void Player_Action_ExchangeItem(Player* this, PlayState* play) {
 
                 // In multiplayer with no talk actor, skip the global textbox so it does not cover
                 // other players' viewports and does not trigger Play_InCsMode via Player_SetupTalk.
-                if (Player_GetLocalMultiplayerPlayerCount() > 1 && this->talkActor == NULL) {
-                    // Skip textbox; pretend it already closed so the action finishes immediately.
-                    this->av2.actionVar2 = -1;
-                    func_8005B1A4(Player_GetCameraForPlayerOrMain(play, this));
-                    return;
-                }
+                // The item is held up for a moment instead (actionVar2 counts from 2).
+                s32 showSilently = (Player_GetLocalMultiplayerPlayerCount() > 1) && (this->talkActor == NULL);
 
-                Message_StartTextbox(play, this->actor.textId, &this->actor);
+                if (!showSilently) {
+                    Message_StartTextbox(play, this->actor.textId, &this->actor);
+                }
 
                 if ((this->itemAction == PLAYER_IA_CHICKEN) || (this->itemAction == PLAYER_IA_POCKET_CUCCO)) {
                     Player_PlaySfx(this, NA_SE_EV_CHICKEN_CRY_M);
                 }
 
-                this->av2.actionVar2 = 1;
-            } else if (Message_GetState(&play->msgCtx) == TEXT_STATE_CLOSING) {
+                this->av2.actionVar2 = showSilently ? 2 : 1;
+            } else if ((this->av2.actionVar2 >= 2) ? (++this->av2.actionVar2 > 32)
+                                                   : (Message_GetState(&play->msgCtx) == TEXT_STATE_CLOSING)) {
                 this->actor.flags &= ~ACTOR_FLAG_TALK;
                 this->unk_862 = 0;
 
@@ -16285,7 +16656,7 @@ void Player_Action_8084FA54(Player* this, PlayState* play) {
     this->upperLimbRot.y = func_8084ABD8(play, this, 1, 0) - this->actor.shape.rot.y;
     this->unk_6AE_rotFlags |= UNK6AE_ROT_UPPER_Y;
 
-    if (play->shootingGalleryStatus < 0) {
+    if (Player_GetGalleryStatus(play, this) < 0) {
         play->shootingGalleryStatus++;
         if (play->shootingGalleryStatus == 0) {
             func_8083C148(this, play);
@@ -16439,44 +16810,45 @@ void func_8084FF7C(Player* this) {
 void Player_UpdateBunnyEars(Player* this) {
     Vec3s force;
     s16 angle;
+    BunnyEarKinematics* ears = Player_GetBunnyEars(this);
 
     // Damping: decay by 1/8 the previous value each frame
-    sBunnyEarKinematics.angVel.x -= sBunnyEarKinematics.angVel.x >> 3;
-    sBunnyEarKinematics.angVel.y -= sBunnyEarKinematics.angVel.y >> 3;
+    ears->angVel.x -= ears->angVel.x >> 3;
+    ears->angVel.y -= ears->angVel.y >> 3;
 
     // Elastic restorative force
-    sBunnyEarKinematics.angVel.x += -sBunnyEarKinematics.rot.x >> 2;
-    sBunnyEarKinematics.angVel.y += -sBunnyEarKinematics.rot.y >> 2;
+    ears->angVel.x += -ears->rot.x >> 2;
+    ears->angVel.y += -ears->rot.y >> 2;
 
     // Forcing from motion relative to shape frame
     angle = this->actor.world.rot.y - this->actor.shape.rot.y;
     force.x = (s32)(this->actor.speedXZ * -200.0f * Math_CosS(angle) * (Rand_CenteredFloat(2.0f) + 10.0f)) & 0xFFFF;
     force.y = (s32)(this->actor.speedXZ * 100.0f * Math_SinS(angle) * (Rand_CenteredFloat(2.0f) + 10.0f)) & 0xFFFF;
 
-    sBunnyEarKinematics.angVel.x += force.x >> 2;
-    sBunnyEarKinematics.angVel.y += force.y >> 2;
+    ears->angVel.x += force.x >> 2;
+    ears->angVel.y += force.y >> 2;
 
     // Clamp both angular velocities to [-6000, 6000]
-    if (sBunnyEarKinematics.angVel.x > 6000) {
-        sBunnyEarKinematics.angVel.x = 6000;
-    } else if (sBunnyEarKinematics.angVel.x < -6000) {
-        sBunnyEarKinematics.angVel.x = -6000;
+    if (ears->angVel.x > 6000) {
+        ears->angVel.x = 6000;
+    } else if (ears->angVel.x < -6000) {
+        ears->angVel.x = -6000;
     }
-    if (sBunnyEarKinematics.angVel.y > 6000) {
-        sBunnyEarKinematics.angVel.y = 6000;
-    } else if (sBunnyEarKinematics.angVel.y < -6000) {
-        sBunnyEarKinematics.angVel.y = -6000;
+    if (ears->angVel.y > 6000) {
+        ears->angVel.y = 6000;
+    } else if (ears->angVel.y < -6000) {
+        ears->angVel.y = -6000;
     }
 
     // Add angular velocity to rotations
-    sBunnyEarKinematics.rot.x += sBunnyEarKinematics.angVel.x;
-    sBunnyEarKinematics.rot.y += sBunnyEarKinematics.angVel.y;
+    ears->rot.x += ears->angVel.x;
+    ears->rot.y += ears->angVel.y;
 
     // swivel ears outwards if bending backwards
-    if (sBunnyEarKinematics.rot.x < 0) {
-        sBunnyEarKinematics.rot.z = sBunnyEarKinematics.rot.x >> 1;
+    if (ears->rot.x < 0) {
+        ears->rot.z = ears->rot.x >> 1;
     } else {
-        sBunnyEarKinematics.rot.z = 0;
+        ears->rot.z = 0;
     }
 }
 
@@ -16613,7 +16985,7 @@ void Player_Action_8085063C(Player* this, PlayState* play) {
         }
 
         func_80853080(this, play);
-        func_8005B1A4(Play_GetCamera(play, 0));
+        Player_EndCameraItemMode(play, this);
     }
 }
 
@@ -16674,6 +17046,8 @@ static AnimSfxEntry D_80854A8C[][2] = {
     },
 };
 
+static void Player_SetFaroresWindPoint(PlayState* play, Player* this);
+
 void Player_Action_808507F4(Player* this, PlayState* play) {
     u8 isFastFarores = CVarGetInteger(CVAR_ENHANCEMENT("FastFarores"), 0) && this->itemAction == PLAYER_IA_FARORES_WIND;
     if (LinkAnimation_Update(play, &this->skelAnime)) {
@@ -16681,7 +17055,7 @@ void Player_Action_808507F4(Player* this, PlayState* play) {
             if ((this->itemAction == PLAYER_IA_NAYRUS_LOVE) || isFastFarores ||
                 (Magic_GetStateForPlayer(this) == MAGIC_STATE_IDLE)) {
                 func_80839FFC(this, play);
-                func_8005B1A4(Play_GetCamera(play, 0));
+                Player_EndCameraItemMode(play, this);
             }
         } else {
             if (this->av2.actionVar2 == 0) {
@@ -16724,6 +17098,10 @@ void Player_Action_808507F4(Player* this, PlayState* play) {
                 gSaveContext.fw.roomIndex = gSaveContext.respawn[RESPAWN_MODE_DOWN].roomIndex;
                 gSaveContext.fw.tempSwchFlags = gSaveContext.respawn[RESPAWN_MODE_DOWN].tempSwchFlags;
                 gSaveContext.fw.tempCollectFlags = gSaveContext.respawn[RESPAWN_MODE_DOWN].tempCollectFlags;
+                if (this->isSecondPlayer) {
+                    // The "down" point above is where player 1 came in. This player may be far from there.
+                    Player_SetFaroresWindPoint(play, this);
+                }
                 this->av2.actionVar2 = 2;
             }
         } else if (this->av1.actionVar1 >= 0) {
@@ -16816,7 +17194,8 @@ void Player_Action_80850C68(Player* this, PlayState* play) {
 
     Player_DecelerateToZero(this);
 
-    if (this->unk_860 == 0) {
+    // The pond ends the cast, and it only deals with one player. Never leave anybody waiting for it.
+    if ((this->unk_860 == 0) || !Player_CanFish(play, this)) {
         func_80853080(this, play);
     } else if (this->unk_860 == 3) {
         Player_SetupAction(play, this, Player_Action_80850E84, 0);
@@ -17920,7 +18299,11 @@ int Player_IsDroppingFish(PlayState* play) {
 
 s32 Player_StartFishing(PlayState* play) {
     static Vec3f fishingSpot = { -1589.0f, 53.0f, -43.0f };
-    Player* this = Actor_GetClosestPlayerFromPos(play, &fishingSpot);
+    Player* this = LocalMP_GetMinigamePlayer(play);
+
+    if (this == NULL) {
+        this = Actor_GetClosestPlayerFromPos(play, &fishingSpot);
+    }
 
     func_80832564(play, this);
     Player_UseItem(play, this, ITEM_FISHING_POLE);
@@ -17934,6 +18317,7 @@ s32 func_80852F38(PlayState* play, Player* this) {
         Player_SetupAction(play, this, Player_Action_8084F308, 0);
         Player_AnimPlayOnce(play, this, &gPlayerAnim_link_normal_re_dead_attack);
         this->stateFlags2 |= PLAYER_STATE2_GRABBED_BY_ENEMY;
+        LocalMP_SetGrabber(this);
         func_80832224(this);
         Player_PlayVoiceSfx(this, NA_SE_VO_LI_HELD);
         return true;
@@ -17973,6 +18357,177 @@ void func_80853080(Player* this, PlayState* play) {
     Player_SetupAction(play, this, Player_Action_Idle, 1);
     Player_AnimChangeOnceMorph(play, this, Player_GetIdleAnim(this));
     this->yaw = this->actor.shape.rot.y;
+}
+
+// Moves a local player somewhere else and leaves them standing (or swimming) there, whatever they were doing.
+void Player_LocalMPPlaceAt(PlayState* play, Player* this, Vec3f* pos, s16 yaw, s32 room) {
+    Actor* carrier = this->actor.parent;
+
+    // A rider is taken along with their horse: riding places the player on the horse every frame, so moving the
+    // horse is all it takes. Resetting the player's state here would leave them sitting on nothing.
+    if ((this->stateFlags1 & PLAYER_STATE1_ON_HORSE) && (this->rideActor != NULL) &&
+        (this->rideActor->id == ACTOR_EN_HORSE) && (this->rideActor->update != NULL)) {
+        Actor* horse = this->rideActor;
+
+        Math_Vec3f_Copy(&horse->world.pos, pos);
+        Math_Vec3f_Copy(&horse->home.pos, pos);
+        Math_Vec3f_Copy(&horse->prevPos, pos);
+        horse->shape.rot.y = horse->world.rot.y = yaw;
+        horse->velocity.x = horse->velocity.y = horse->velocity.z = 0.0f;
+        horse->speedXZ = 0.0f;
+        horse->room = room;
+        Math_Vec3f_Copy(&this->actor.world.pos, pos);
+        Math_Vec3f_Copy(&this->actor.prevPos, pos);
+        this->actor.shape.rot.y = this->actor.world.rot.y = this->yaw = yaw;
+        this->actor.room = room;
+        return;
+    }
+
+    if (this->stateFlags1 & PLAYER_STATE1_DEAD) {
+        // Somebody knocked out is taken along but stays on the ground.
+        if (play->gameOverCtx.state == GAMEOVER_INACTIVE) {
+            Math_Vec3f_Copy(&this->actor.world.pos, pos);
+            Math_Vec3f_Copy(&this->actor.home.pos, pos);
+            Math_Vec3f_Copy(&this->actor.prevPos, pos);
+            this->actor.velocity.x = this->actor.velocity.y = this->actor.velocity.z = 0.0f;
+            this->actor.speedXZ = this->linearVelocity = this->pushedSpeed = 0.0f;
+            this->actor.room = room;
+            this->actor.floorHeight = pos->y;
+            this->fallStartHeight = pos->y;
+        }
+        return;
+    }
+
+    if ((carrier != NULL) && (carrier->id == ACTOR_PLAYER) && (((Player*)carrier)->heldActor == &this->actor)) {
+        Player_DetachHeldActor(play, (Player*)carrier);
+    }
+    Player_DetachHeldActor(play, this);
+    Player_ReleaseLockOn(this);
+
+    this->stateFlags1 &= ~(PLAYER_STATE1_HANGING_OFF_LEDGE | PLAYER_STATE1_CLIMBING_LEDGE |
+                           PLAYER_STATE1_CLIMBING_LADDER | PLAYER_STATE1_JUMPING | PLAYER_STATE1_FREEFALL |
+                           PLAYER_STATE1_FIRST_PERSON | PLAYER_STATE1_IN_WATER | PLAYER_STATE1_LOADING |
+                           PLAYER_STATE1_GETTING_ITEM | PLAYER_STATE1_IN_CUTSCENE | PLAYER_STATE1_IN_ITEM_CS |
+                           PLAYER_STATE1_FLOOR_DISABLED | PLAYER_STATE1_TALKING);
+    this->stateFlags2 &= ~(PLAYER_STATE2_UNDERWATER | PLAYER_STATE2_CRAWLING | PLAYER_STATE2_GRABBED_BY_ENEMY);
+    this->actor.flags &= ~ACTOR_FLAG_TALK;
+    this->csAction = 0;
+    this->unk_6AD = 0;
+
+    Math_Vec3f_Copy(&this->actor.world.pos, pos);
+    Math_Vec3f_Copy(&this->actor.home.pos, pos);
+    Math_Vec3f_Copy(&this->actor.prevPos, pos);
+    this->actor.shape.rot.y = this->actor.world.rot.y = this->yaw = yaw;
+    this->actor.velocity.x = this->actor.velocity.y = this->actor.velocity.z = 0.0f;
+    this->actor.speedXZ = this->linearVelocity = this->pushedSpeed = 0.0f;
+    this->actor.room = room;
+    this->actor.floorHeight = pos->y;
+    this->fallStartHeight = pos->y;
+    this->fallDistance = 0;
+    this->unk_A84 = pos->y;
+
+    func_80832340(play, this);
+    func_80853080(this, play);
+}
+
+typedef struct {
+    s16 sceneNum;
+    s16 room;
+    s16 yaw;
+    Vec3f pos;
+} LocalMPEntryPoint;
+
+// Where players 2-4 came into the room they are in. Like in the original game that is where a fall ends.
+static LocalMPEntryPoint sEntryPoints[4] = { { -1 }, { -1 }, { -1 }, { -1 } };
+
+static void Player_RememberEntryPoint(PlayState* play, Player* this) {
+    LocalMPEntryPoint* entry = &sEntryPoints[(this->controllerPort - 1) & 3];
+
+    if ((this->actor.room < 0) || ((entry->sceneNum == play->sceneNum) && (entry->room == this->actor.room)) ||
+        !(this->actor.bgCheckFlags & 1) || (this->actor.floorPoly == NULL) ||
+        (this->actor.floorBgId != BGCHECK_SCENE) || (this->floorProperty == 5) || (this->floorProperty == 12) ||
+        (this->stateFlags1 & (PLAYER_STATE1_LOADING | PLAYER_STATE1_IN_CUTSCENE | PLAYER_STATE1_DAMAGED)) ||
+        (this->stateFlags2 & PLAYER_STATE2_CRAWLING) ||
+        (SurfaceType_GetSceneExitIndex(&play->colCtx, this->actor.floorPoly, this->actor.floorBgId) != 0)) {
+        return;
+    }
+    entry->sceneNum = play->sceneNum;
+    entry->room = this->actor.room;
+    entry->yaw = this->actor.shape.rot.y;
+    entry->pos = this->actor.world.pos;
+}
+
+// The void-out of players 2-4: instead of reloading the scene for everybody they lose the usual bit of health and
+// come back next to player 1, or where they entered the room if player 1 is somewhere else.
+// Farore's Wind brings everybody back to where the one who cast it came into the room.
+static void Player_SetFaroresWindPoint(PlayState* play, Player* this) {
+    LocalMPEntryPoint* entry = &sEntryPoints[(this->controllerPort - 1) & 3];
+
+    if ((entry->sceneNum != play->sceneNum) || (entry->room != this->actor.room)) {
+        return;
+    }
+    gSaveContext.fw.pos.x = entry->pos.x;
+    gSaveContext.fw.pos.y = entry->pos.y;
+    gSaveContext.fw.pos.z = entry->pos.z;
+    gSaveContext.fw.yaw = entry->yaw;
+    gSaveContext.fw.entranceIndex = gSaveContext.entranceIndex;
+    gSaveContext.fw.roomIndex = entry->room;
+    gSaveContext.fw.tempSwchFlags = play->actorCtx.flags.tempSwch;
+    gSaveContext.fw.tempCollectFlags = play->actorCtx.flags.tempCollect;
+}
+
+static s32 Player_HandleSecondaryVoidOut(PlayState* play, Player* this) {
+    Player* player1 = GET_PLAYER(play);
+    s32 onVoidFloor = (this->floorProperty == 5) || (this->floorProperty == 12);
+    LocalMPEntryPoint* entry = &sEntryPoints[(this->controllerPort - 1) & 3];
+    s32 hasEntry;
+    s32 nearPlayer1;
+
+    if ((this->stateFlags1 & PLAYER_STATE1_DEAD) || (play->transitionTrigger != TRANS_TRIGGER_OFF) ||
+        (play->transitionMode != TRANS_MODE_OFF)) {
+        return false;
+    }
+
+    if (!(this->actor.world.pos.y < -4000.0f) && !(this->actor.floorHeight <= BGCHECK_Y_MIN) &&
+        !(onVoidFloor &&
+          ((this->actor.bgCheckFlags & 1) || (sYDistToFloor < 100.0f) || (this->fallDistance > 200.0f)))) {
+        Player_RememberEntryPoint(play, this);
+        return false;
+    }
+
+    hasEntry = (entry->sceneNum == play->sceneNum) && (entry->room == this->actor.room);
+    nearPlayer1 = (LocalMP_GetSoloPort() == 0) && (player1->actor.room == this->actor.room) &&
+                  (Math_Vec3f_DistXZ(&player1->actor.world.pos, &this->actor.world.pos) < 800.0f);
+
+    // Player 1 has to be somewhere worth coming back to.
+    if ((player1 == this) || (player1->actor.world.pos.y < -4000.0f) ||
+        (player1->actor.floorHeight <= BGCHECK_Y_MIN) ||
+        (player1->stateFlags1 & PLAYER_STATE1_LOADING) ||
+        ((player1->stateFlags1 & PLAYER_STATE1_DEAD) && (play->gameOverCtx.state != GAMEOVER_INACTIVE)) ||
+        (((player1->floorProperty == 5) || (player1->floorProperty == 12)))) {
+        nearPlayer1 = false;
+        if (hasEntry) {
+            goto respawn;
+        }
+        // Wait in place rather than fall forever.
+        if (this->actor.world.pos.y < -4000.0f) {
+            this->actor.world.pos.y = -4000.0f;
+            this->actor.velocity.y = 0.0f;
+        }
+        return true;
+    }
+
+respawn:
+    if (hasEntry && !nearPlayer1) {
+        Player_LocalMPPlaceAt(play, this, &entry->pos, entry->yaw, entry->room);
+    } else {
+        LocalMP_RespawnPlayerAtPlayer1(play, this);
+    }
+    Player_InflictDamageModified(play, this, -16 * (1 << CVarGetInteger(CVAR_ENHANCEMENT("VoidDamageMult"), 0)),
+                                 false);
+    Player_SetInvulnerability(this, -40);
+    Sfx_PlaySfxCentered(NA_SE_OC_ABYSS);
+    return true;
 }
 
 s32 Player_InflictDamage(PlayState* play, Player* this, s32 damage) {
@@ -18055,7 +18610,7 @@ static void Player_StartTalkingImpl(PlayState* play, Player* this, Actor* actor)
 
     if ((this->naviActor == this->talkActor) && ((this->talkActor->textId & 0xFF00) != 0x200)) {
         this->naviActor->flags |= ACTOR_FLAG_TALK;
-        func_80835EA4(play, 0xB);
+        Player_SetTurnAroundCameraForPlayer(play, this, 0xB);
     }
 }
 

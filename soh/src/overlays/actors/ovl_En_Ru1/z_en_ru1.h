@@ -55,7 +55,8 @@ typedef struct EnRu1 {
     /* 0x0364 */ Vec3f unk_364;
     /* 0x0370 */ f32 unk_370;
     /* 0x0374 */ NpcInteractInfo interactInfo;
-} EnRu1; // size = 0x039C
+    /* 0x039C */ s16 leftAloneTimer;
+} EnRu1; // size = 0x03A0
 
 typedef enum {
     /* 0 */ RUTO_CHILD_ROOT,

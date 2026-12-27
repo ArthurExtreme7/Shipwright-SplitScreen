@@ -355,24 +355,11 @@ static void* sHeartDDTextures[] = {
 };
 
 static s16 HealthMeter_GetLocalMultiplayerPlayerCount(void) {
-    s16 playerCount;
-
-    if (CVarGetInteger(LOCAL_MP_DISABLED_CVAR, 0)) {
-        return 1;
-    }
-
-    playerCount = CVarGetInteger(LOCAL_MP_PLAYER_COUNT_CVAR, 2);
-    if (playerCount < 1) {
-        playerCount = 1;
-    } else if (playerCount > 4) {
-        playerCount = 4;
-    }
-
-    return playerCount;
+    return LocalMP_GetPlayerCount();
 }
 
 static s32 HealthMeter_IsSplitScreenEnabled(void) {
-    return !CVarGetInteger(LOCAL_MP_DISABLED_CVAR, 0) && CVarGetInteger(LOCAL_MP_SPLITSCREEN_CVAR, 1);
+    return !CVarGetInteger(LOCAL_MP_DISABLED_CVAR, 0) && LocalMP_IsHudSplit();
 }
 
 static void HealthMeter_GetSplitViewportTopLeft(s16 playerCount, s16 playerIndex, s16* leftX, s16* topY) {
@@ -382,7 +369,7 @@ static void HealthMeter_GetSplitViewportTopLeft(s16 playerCount, s16 playerIndex
     *leftX = 0;
     *topY = 0;
 
-    if (playerCount <= 1) {
+    if ((playerCount <= 1) || (LocalMP_GetSoloPort() != 0)) {
         return;
     }
 
@@ -476,6 +463,8 @@ static void Health_DrawAdditionalMeter(PlayState* play, s16 health, s16 healthCa
     f32 beatingHeartPulsingSize = interfaceCtx->unk_22A * 0.1f;
     s32 curCombineModeSet = 0;
     u8* curBgImgLoaded = NULL;
+    // Double Defense protects every player (Health_ChangeBy halves anybody's damage), so show it on every meter.
+    s32 doubleDefense = gSaveContext.isDoubleDefenseAcquired != 0;
 
     if (CVarGetInteger(CVAR_COSMETIC("HUD.HeartsCount.PosType"), 0) != ORIGINAL_LOCATION) {
         heartsScale = CVarGetFloat(CVAR_COSMETIC("HUD.HeartsCount.Scale"), 0.7f);
@@ -500,42 +489,69 @@ static void Health_DrawAdditionalMeter(PlayState* play, s16 health, s16 healthCa
         s32 row = heartIndex / 10;
         s32 col = heartIndex % 10;
 
-        if (heartIndex < fullHeartCount) {
-            if (curColorSet != 0) {
-                curColorSet = 0;
+        if (doubleDefense) {
+            if (heartIndex == fullHeartCount) {
+                if (curColorSet != 5) {
+                    curColorSet = 5;
+                    gDPPipeSync(OVERLAY_DISP++);
+                    gDPSetPrimColor(OVERLAY_DISP++, 0, 0, sBeatingHeartsDDPrim[0], sBeatingHeartsDDPrim[1],
+                                    sBeatingHeartsDDPrim[2], interfaceCtx->healthAlpha);
+                    gDPSetEnvColor(OVERLAY_DISP++, sBeatingHeartsDDEnv[0], sBeatingHeartsDDEnv[1],
+                                   sBeatingHeartsDDEnv[2], 255);
+                }
+            } else if (curColorSet != 4) {
+                curColorSet = 4;
                 gDPPipeSync(OVERLAY_DISP++);
-                gDPSetPrimColor(OVERLAY_DISP++, 0, 0, interfaceCtx->heartsPrimR[0], interfaceCtx->heartsPrimG[0],
-                                interfaceCtx->heartsPrimB[0], interfaceCtx->healthAlpha);
-                gDPSetEnvColor(OVERLAY_DISP++, interfaceCtx->heartsEnvR[0], interfaceCtx->heartsEnvG[0],
-                               interfaceCtx->heartsEnvB[0], 255);
-            }
-        } else if (heartIndex == fullHeartCount) {
-            if (curColorSet != 1) {
-                curColorSet = 1;
-                gDPPipeSync(OVERLAY_DISP++);
-                gDPSetPrimColor(OVERLAY_DISP++, 0, 0, interfaceCtx->beatingHeartPrim[0],
-                                interfaceCtx->beatingHeartPrim[1], interfaceCtx->beatingHeartPrim[2],
+                gDPSetPrimColor(OVERLAY_DISP++, 0, 0, sHeartsDDPrim[0][0], sHeartsDDPrim[0][1], sHeartsDDPrim[0][2],
                                 interfaceCtx->healthAlpha);
-                gDPSetEnvColor(OVERLAY_DISP++, interfaceCtx->beatingHeartEnv[0], interfaceCtx->beatingHeartEnv[1],
-                               interfaceCtx->beatingHeartEnv[2], 255);
+                gDPSetEnvColor(OVERLAY_DISP++, sHeartsDDEnv[0][0], sHeartsDDEnv[0][1], sHeartsDDEnv[0][2], 255);
             }
-        } else {
-            if (curColorSet != 2) {
-                curColorSet = 2;
-                gDPPipeSync(OVERLAY_DISP++);
-                gDPSetPrimColor(OVERLAY_DISP++, 0, 0, interfaceCtx->heartsPrimR[0], interfaceCtx->heartsPrimG[0],
-                                interfaceCtx->heartsPrimB[0], interfaceCtx->healthAlpha);
-                gDPSetEnvColor(OVERLAY_DISP++, interfaceCtx->heartsEnvR[0], interfaceCtx->heartsEnvG[0],
-                               interfaceCtx->heartsEnvB[0], 255);
-            }
-        }
 
-        if (heartIndex < fullHeartCount) {
-            heartBgImg = gHeartFullTex;
-        } else if (heartIndex == fullHeartCount) {
-            heartBgImg = sHeartTextures[curHeartFraction];
+            if (heartIndex < fullHeartCount) {
+                heartBgImg = gDefenseHeartFullTex;
+            } else if (heartIndex == fullHeartCount) {
+                heartBgImg = sHeartDDTextures[curHeartFraction];
+            } else {
+                heartBgImg = gDefenseHeartEmptyTex;
+            }
         } else {
-            heartBgImg = gHeartEmptyTex;
+            if (heartIndex < fullHeartCount) {
+                if (curColorSet != 0) {
+                    curColorSet = 0;
+                    gDPPipeSync(OVERLAY_DISP++);
+                    gDPSetPrimColor(OVERLAY_DISP++, 0, 0, interfaceCtx->heartsPrimR[0], interfaceCtx->heartsPrimG[0],
+                                    interfaceCtx->heartsPrimB[0], interfaceCtx->healthAlpha);
+                    gDPSetEnvColor(OVERLAY_DISP++, interfaceCtx->heartsEnvR[0], interfaceCtx->heartsEnvG[0],
+                                   interfaceCtx->heartsEnvB[0], 255);
+                }
+            } else if (heartIndex == fullHeartCount) {
+                if (curColorSet != 1) {
+                    curColorSet = 1;
+                    gDPPipeSync(OVERLAY_DISP++);
+                    gDPSetPrimColor(OVERLAY_DISP++, 0, 0, interfaceCtx->beatingHeartPrim[0],
+                                    interfaceCtx->beatingHeartPrim[1], interfaceCtx->beatingHeartPrim[2],
+                                    interfaceCtx->healthAlpha);
+                    gDPSetEnvColor(OVERLAY_DISP++, interfaceCtx->beatingHeartEnv[0], interfaceCtx->beatingHeartEnv[1],
+                                   interfaceCtx->beatingHeartEnv[2], 255);
+                }
+            } else {
+                if (curColorSet != 2) {
+                    curColorSet = 2;
+                    gDPPipeSync(OVERLAY_DISP++);
+                    gDPSetPrimColor(OVERLAY_DISP++, 0, 0, interfaceCtx->heartsPrimR[0], interfaceCtx->heartsPrimG[0],
+                                    interfaceCtx->heartsPrimB[0], interfaceCtx->healthAlpha);
+                    gDPSetEnvColor(OVERLAY_DISP++, interfaceCtx->heartsEnvR[0], interfaceCtx->heartsEnvG[0],
+                                   interfaceCtx->heartsEnvB[0], 255);
+                }
+            }
+
+            if (heartIndex < fullHeartCount) {
+                heartBgImg = gHeartFullTex;
+            } else if (heartIndex == fullHeartCount) {
+                heartBgImg = sHeartTextures[curHeartFraction];
+            } else {
+                heartBgImg = gHeartEmptyTex;
+            }
         }
 
         if (curBgImgLoaded != heartBgImg) {
@@ -551,7 +567,14 @@ static void Health_DrawAdditionalMeter(PlayState* play, s16 health, s16 healthCa
         heartCenterX = startX + offsetX;
 
         if (heartIndex != fullHeartCount) {
-            if (curCombineModeSet != 1) {
+            if (doubleDefense) {
+                if (curCombineModeSet != 3) {
+                    curCombineModeSet = 3;
+                    Gfx_SetupDL_39Overlay(gfxCtx);
+                    gDPSetCombineLERP(OVERLAY_DISP++, ENVIRONMENT, PRIMITIVE, TEXEL0, PRIMITIVE, TEXEL0, 0, PRIMITIVE,
+                                      0, ENVIRONMENT, PRIMITIVE, TEXEL0, PRIMITIVE, TEXEL0, 0, PRIMITIVE, 0);
+                }
+            } else if (curCombineModeSet != 1) {
                 curCombineModeSet = 1;
                 Gfx_SetupDL_39Overlay(gfxCtx);
                 gDPSetCombineLERP(OVERLAY_DISP++, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE,
@@ -559,7 +582,14 @@ static void Health_DrawAdditionalMeter(PlayState* play, s16 health, s16 healthCa
             }
             heartScale = heartsScale;
         } else {
-            if (curCombineModeSet != 2) {
+            if (doubleDefense) {
+                if (curCombineModeSet != 4) {
+                    curCombineModeSet = 4;
+                    Gfx_SetupDL_42Overlay(gfxCtx);
+                    gDPSetCombineLERP(OVERLAY_DISP++, ENVIRONMENT, PRIMITIVE, TEXEL0, PRIMITIVE, TEXEL0, 0, PRIMITIVE,
+                                      0, ENVIRONMENT, PRIMITIVE, TEXEL0, PRIMITIVE, TEXEL0, 0, PRIMITIVE, 0);
+                }
+            } else if (curCombineModeSet != 2) {
                 curCombineModeSet = 2;
                 Gfx_SetupDL_42Overlay(gfxCtx);
                 gDPSetCombineLERP(OVERLAY_DISP++, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE,
@@ -703,6 +733,10 @@ void HealthMeter_Draw(PlayState* play) {
                                         Magic_GetLevelForPort(1) != 0);
     }
     PosX_anchor = offsetX;
+
+    if (LocalMP_IsHudPortHidden(1)) {
+        totalHeartCount = 0;
+    }
 
     for (i = 0; i < totalHeartCount; i++) {
         FrameInterpolation_RecordOpenChild("HealthMeter Heart", i);
@@ -934,6 +968,9 @@ void HealthMeter_Draw(PlayState* play) {
                 s16 heartOffsetY;
                 f32 viewportLeftHudSpace;
 
+                if (LocalMP_IsHudPortHidden(playerIndex + 1)) {
+                    continue;
+                }
                 HealthMeter_GetSplitViewportTopLeft(playerCount, playerIndex, &viewportLeftX, &viewportTopY);
                 viewportLeftHudSpace = viewportLeftX * splitViewportScaleX;
                 HealthMeter_GetHealthFieldsForPort(playerIndex + 1, &secondaryHealth, &secondaryHealthCapacity);
@@ -984,6 +1021,19 @@ void HealthMeter_Draw(PlayState* play) {
     CLOSE_DISPS(gfxCtx);
 }
 
+static s32 HealthMeter_IsAnyPlayerCritical(PlayState* play) {
+    s32 port;
+
+    for (port = 1; port <= 4; port++) {
+        Player* player = LocalMP_IsHudPortHidden(port) ? NULL : LocalMP_FindPlayerByPort(play, port);
+
+        if ((player != NULL) && !(player->stateFlags1 & PLAYER_STATE1_DEAD) && HealthMeter_IsCritical(player)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void HealthMeter_HandleCriticalAlarm(PlayState* play) {
     InterfaceContext* interfaceCtx = &play->interfaceCtx;
 
@@ -994,8 +1044,7 @@ void HealthMeter_HandleCriticalAlarm(PlayState* play) {
             interfaceCtx->unk_22C = 0;
             if (CVarGetInteger(CVAR_AUDIO("LowHpAlarm"), 0) == 0 && !Player_InCsMode(play) &&
                 (play->pauseCtx.state == 0) && (play->pauseCtx.debugState == 0) &&
-                HealthMeter_IsCritical(GET_PLAYER(play)) &&
-                !Play_InCsMode(play)) {
+                HealthMeter_IsAnyPlayerCritical(play) && !Play_InCsMode(play)) {
                 Sfx_PlaySfxCentered(NA_SE_SY_HITPOINT_ALARM);
             }
         }

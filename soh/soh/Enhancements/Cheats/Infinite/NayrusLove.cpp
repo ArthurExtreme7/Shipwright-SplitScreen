@@ -1,9 +1,12 @@
 #include <libultraship/bridge.h>
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 #include "soh/ShipInit.hpp"
-#include "z64save.h"
 
-extern "C" SaveContext gSaveContext;
+extern "C" {
+#include "z64save.h"
+#include "functions.h"
+extern SaveContext gSaveContext;
+}
 
 #define CVAR_INFINITE_NAYRUS_LOVE_NAME CVAR_CHEAT("InfiniteNayru")
 #define CVAR_INFINITE_NAYRUS_LOVE_DEFAULT 0
@@ -16,6 +19,9 @@ void OnGameFrameUpdateInfiniteNayrusLove() {
     }
 
     gSaveContext.nayrusLoveTimer = 0x44B;
+    for (s32 port = 2; port <= 4; port++) {
+        *Magic_GetNayrusLoveTimer(port) = 0x44B;
+    }
 }
 
 void RegisterInfiniteNayrusLove() {

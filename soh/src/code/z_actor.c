@@ -1660,6 +1660,326 @@ f32 Actor_HeightDiff(Actor* actorA, Actor* actorB) {
     return actorB->world.pos.y - actorA->world.pos.y;
 }
 
+// ---- Local multiplayer: acting player
+// Almost every actor only knows about "the player": it reads GET_PLAYER, the first controller and the main camera.
+// While such an actor updates, the player it is dealing with (whoever talks to it, otherwise whoever is closest)
+// takes player 1's place: first in the player list, first controller, and main camera requests go to their view.
+// This way NPCs, shops, signs, grabbing enemies, push blocks etc. work for all players without special cases.
+static Player* sActingPlayer = NULL;
+static s32 sActingPort = 1;
+
+// Maps a controller index to where its input currently is while players are swapped.
+s32 LocalMP_GetInputIndex(s32 index) {
+    if (sActingPlayer == NULL) {
+        return index;
+    }
+    return (index == 0) ? (sActingPort - 1) : (index == (sActingPort - 1)) ? 0 : index;
+}
+
+// The pad of a player, wherever it currently is while players are swapped.
+Input* LocalMP_GetPlayerInput(PlayState* play, Player* player) {
+    s32 port = ((player != NULL) && (player->controllerPort >= 1) && (player->controllerPort <= 4))
+                   ? player->controllerPort
+                   : 1;
+
+    return &play->state.input[LocalMP_GetInputIndex(port - 1)];
+}
+
+// The actor whose update function is running, or NULL.
+static Actor* sUpdatingActor = NULL;
+
+Actor* LocalMP_GetUpdatingActor(void) {
+    return sUpdatingActor;
+}
+
+// Hooks that run once per player don't say for whom: it is the player updating right now.
+Player* LocalMP_GetUpdatingPlayer(PlayState* play) {
+    return ((sUpdatingActor != NULL) && (sUpdatingActor->id == ACTOR_PLAYER)) ? (Player*)sUpdatingActor
+                                                                              : GET_PLAYER(play);
+}
+
+// For things that belong to the whole party and may only happen once per frame in such hooks.
+s32 LocalMP_IsFirstPlayerUpdate(PlayState* play) {
+    return LocalMP_GetUpdatingPlayer(play) == GET_PLAYER(play);
+}
+
+// Whoever holds a player keeps dealing with that player until they let go. Most grabbing enemies don't leave a trace
+// on the player, so remember who did it. Only valid while the player is held (PLAYER_STATE2_GRABBED_BY_ENEMY).
+static Actor* sGrabbers[4];
+static s16 sGrabberIds[4];
+
+void LocalMP_SetGrabber(Player* player) {
+    if ((player->controllerPort >= 1) && (player->controllerPort <= 4)) {
+        sGrabbers[player->controllerPort - 1] = sUpdatingActor;
+        sGrabberIds[player->controllerPort - 1] = (sUpdatingActor != NULL) ? sUpdatingActor->id : -1;
+    }
+}
+
+static s32 Actor_IsGrabbingPlayer(Actor* actor, Player* player) {
+    s32 index = player->controllerPort - 1;
+
+    if ((actor->category != ACTORCAT_ENEMY) && (actor->category != ACTORCAT_BOSS)) {
+        return false;
+    }
+    if (player->actor.parent == actor) {
+        return true;
+    }
+    if (!(player->stateFlags2 & PLAYER_STATE2_GRABBED_BY_ENEMY) || (index < 0) || (index >= 4)) {
+        return false;
+    }
+    // Morpha's tentacles and core, and Bongo Bongo's hands and head, act together on whoever one of them holds.
+    return (sGrabbers[index] == actor) ||
+           ((actor->id == sGrabberIds[index]) && ((actor->id == ACTOR_BOSS_MO) || (actor->id == ACTOR_BOSS_SST)));
+}
+
+static void Actor_SwapActingPlayerInput(PlayState* play) {
+    Input temp = play->state.input[0];
+
+    play->state.input[0] = play->state.input[sActingPort - 1];
+    play->state.input[sActingPort - 1] = temp;
+}
+
+static void Actor_MovePlayerToFront(PlayState* play, Actor* actor) {
+    ActorListEntry* list = &play->actorCtx.actorLists[ACTORCAT_PLAYER];
+
+    if (list->head == actor) {
+        return;
+    }
+    if (actor->prev != NULL) {
+        actor->prev->next = actor->next;
+    }
+    if (actor->next != NULL) {
+        actor->next->prev = actor->prev;
+    }
+    actor->prev = NULL;
+    actor->next = list->head;
+    list->head->prev = actor;
+    list->head = actor;
+}
+
+// Things a player fires or casts already know their owner. The rest of this category
+// (warps, grottos, time blocks, fish...) is part of the world like any other actor.
+static s32 Actor_KnowsItsOwner(Actor* actor) {
+    switch (actor->id) {
+        case ACTOR_EN_ARROW:
+        case ACTOR_ARROW_FIRE:
+        case ACTOR_ARROW_ICE:
+        case ACTOR_ARROW_LIGHT:
+        case ACTOR_ARMS_HOOK:
+        case ACTOR_EN_M_THUNDER:
+        case ACTOR_MAGIC_WIND:
+        case ACTOR_MAGIC_FIRE:
+        case ACTOR_MAGIC_DARK:
+        case ACTOR_ITEM_SHIELD:
+        case ACTOR_MIR_RAY:
+        case ACTOR_EN_ELF:
+        case ACTOR_EN_PART:
+        case ACTOR_OBJECT_KANKYO:
+        case ACTOR_END_TITLE:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static Player* Actor_ChooseActingPlayer(PlayState* play, Actor* actor, Player* player1) {
+    Actor* playerActor;
+    Player* closest;
+
+    if ((actor->category == ACTORCAT_PLAYER) || (actor->category == ACTORCAT_EXPLOSIVE) ||
+        ((actor->category == ACTORCAT_ITEMACTION) && Actor_KnowsItsOwner(actor))) {
+        return player1;
+    }
+
+    // An enemy holding somebody has to deal with them, even in the little cutscene Morpha makes out of it.
+    for (playerActor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; playerActor != NULL;
+         playerActor = playerActor->next) {
+        if ((playerActor->id == ACTOR_PLAYER) && (playerActor->update != NULL) &&
+            Actor_IsGrabbingPlayer(actor, (Player*)playerActor)) {
+            return (Player*)playerActor;
+        }
+    }
+
+    // Cutscenes are scripted around player 1.
+    if ((play->csCtx.state != CS_STATE_IDLE) || (gSaveContext.cutsceneTrigger != 0) ||
+        (play->transitionTrigger != TRANS_TRIGGER_OFF)) {
+        return player1;
+    }
+
+    for (playerActor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; playerActor != NULL;
+         playerActor = playerActor->next) {
+        Player* player = (Player*)playerActor;
+
+        if ((playerActor->id == ACTOR_PLAYER) && (playerActor->update != NULL) &&
+            (((player->stateFlags1 & PLAYER_STATE1_TALKING) && (player->talkActor == actor)) ||
+             (player->heldActor == actor) || (actor->parent == playerActor) || (player->unk_6A8 == actor))) {
+            return player;
+        }
+    }
+
+    // Whoever plays the ocarina plays it for the actor, even if somebody else stands closer.
+    for (playerActor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; playerActor != NULL;
+         playerActor = playerActor->next) {
+        if ((playerActor->id == ACTOR_PLAYER) && (playerActor->update != NULL) &&
+            (((Player*)playerActor)->stateFlags2 & PLAYER_STATE2_OCARINA_PLAYING) &&
+            (Actor_WorldDistXZToActor(actor, playerActor) < 500.0f)) {
+            return (Player*)playerActor;
+        }
+    }
+
+    // A game belongs to whoever paid for it, however close the others are.
+    switch (actor->id) {
+        case ACTOR_EN_SYATEKI_MAN:
+        case ACTOR_EN_SYATEKI_ITM:
+        case ACTOR_FISHING:
+        case ACTOR_EN_BOM_BOWL_MAN:
+        case ACTOR_EN_BOM_BOWL_PIT:
+        case ACTOR_EN_EX_ITEM:
+        case ACTOR_EN_DIVING_GAME: {
+            Player* minigamePlayer = LocalMP_GetMinigamePlayer(play);
+
+            if (minigamePlayer != NULL) {
+                return minigamePlayer;
+            }
+            break;
+        }
+        case ACTOR_EN_HORSE_GAME_CHECK: {
+            // The races watch whoever sits on a horse, not whoever stands next to the start.
+            s32 port;
+
+            if (LocalMP_GetLeader(play)->rideActor != NULL) {
+                return LocalMP_GetLeader(play);
+            }
+            for (port = 1; port <= 4; port++) {
+                Player* rider = LocalMP_FindPlayerByPort(play, port);
+
+                if ((rider != NULL) && (rider->rideActor != NULL)) {
+                    return rider;
+                }
+            }
+            return player1;
+        }
+        default:
+            break;
+    }
+
+    // Keep a running sequence on the player it started with instead of handing it over half way.
+    if ((player1->csAction != 0) || (play->activeCamera != MAIN_CAM)) {
+        return player1;
+    }
+
+    // Somebody looking straight at a person (Z-targeting) means to deal with them, whoever else stands around.
+    if (actor->category == ACTORCAT_NPC) {
+        for (playerActor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; playerActor != NULL;
+             playerActor = playerActor->next) {
+            if ((playerActor->id == ACTOR_PLAYER) && (playerActor->update != NULL) &&
+                (((Player*)playerActor)->focusActor == actor) &&
+                !(((Player*)playerActor)->stateFlags1 & PLAYER_STATE1_DEAD)) {
+                return (Player*)playerActor;
+            }
+        }
+    }
+
+    // King Zora only talks to people on the platform in front of him, not to anybody right below his seat.
+    if (actor->id == ACTOR_EN_KZ) {
+        for (playerActor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; playerActor != NULL;
+             playerActor = playerActor->next) {
+            f32 distXZ = Actor_WorldDistXZToActor(actor, playerActor);
+
+            if ((playerActor->id == ACTOR_PLAYER) && (playerActor->update != NULL) && (distXZ >= 265.0f) &&
+                (distXZ < 340.0f)) {
+                return (Player*)playerActor;
+            }
+        }
+    }
+
+    closest = player1;
+    if (!(player1->stateFlags1 & PLAYER_STATE1_DEAD) || (play->gameOverCtx.state == GAMEOVER_INACTIVE)) {
+        // A small head start avoids flickering between two players standing side by side.
+        f32 bestDistSq = (player1->stateFlags1 & PLAYER_STATE1_DEAD)
+                             ? FLT_MAX
+                             : Math_Vec3f_DistXYZ(&actor->world.pos, &player1->actor.world.pos) - 10.0f;
+
+        for (playerActor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; playerActor != NULL;
+             playerActor = playerActor->next) {
+            f32 dist;
+
+            if ((playerActor->id != ACTOR_PLAYER) || (playerActor->update == NULL) ||
+                (((Player*)playerActor)->stateFlags1 & PLAYER_STATE1_DEAD) || (playerActor == &player1->actor)) {
+                continue;
+            }
+            dist = Math_Vec3f_DistXYZ(&actor->world.pos, &playerActor->world.pos);
+            if (dist < bestDistSq) {
+                bestDistSq = dist;
+                closest = (Player*)playerActor;
+            }
+        }
+    }
+    return closest;
+}
+
+/**
+ * Whose controller should shake for a rumble requested right now: a port, or 0 for everybody (cutscenes, game over and
+ * other things that don't happen to anybody in particular).
+ */
+s32 LocalMP_GetRumblePort(PlayState* play) {
+    if (sActingPlayer != NULL) {
+        return sActingPort;
+    }
+    if ((sUpdatingActor == NULL) || (play == NULL)) {
+        return 0;
+    }
+    if (sUpdatingActor->id == ACTOR_PLAYER) {
+        return ((Player*)sUpdatingActor)->controllerPort;
+    }
+    if ((sUpdatingActor->category == ACTORCAT_ITEMACTION) && Actor_KnowsItsOwner(sUpdatingActor)) {
+        return Player_GetOwnerForActor(play, sUpdatingActor)->controllerPort;
+    }
+    if ((play->csCtx.state != CS_STATE_IDLE) || (play->activeCamera != MAIN_CAM)) {
+        return 0;
+    }
+    return 1;
+}
+
+static MtxF sActingSavedViewProjection;
+static s32 sActingViewSwapped = false;
+
+static void Actor_BeginActingPlayer(PlayState* play, Player* actingPlayer, Player* player1) {
+    MtxF* viewProjection;
+
+    if ((actingPlayer == player1) || (actingPlayer->controllerPort < 2) || (actingPlayer->controllerPort > 4)) {
+        return;
+    }
+    sActingPlayer = actingPlayer;
+    sActingPort = actingPlayer->controllerPort;
+    Actor_MovePlayerToFront(play, &actingPlayer->actor);
+    Actor_SwapActingPlayerInput(play);
+    LocalMP_SetCameraActionPlayer(actingPlayer);
+
+    // "Am I on screen" has to mean this player's screen.
+    viewProjection = LocalMP_GetSplitViewProjection(play, sActingPort);
+    if (viewProjection != NULL) {
+        sActingSavedViewProjection = play->viewProjectionMtxF;
+        play->viewProjectionMtxF = *viewProjection;
+        sActingViewSwapped = true;
+    }
+}
+
+static void Actor_EndActingPlayer(PlayState* play, Player* player1) {
+    if (sActingPlayer == NULL) {
+        return;
+    }
+    Actor_SwapActingPlayerInput(play);
+    Actor_MovePlayerToFront(play, &player1->actor);
+    LocalMP_SetCameraActionPlayer(NULL);
+    if (sActingViewSwapped) {
+        play->viewProjectionMtxF = sActingSavedViewProjection;
+        sActingViewSwapped = false;
+    }
+    sActingPlayer = NULL;
+    sActingPort = 1;
+}
+
 static Player* Actor_FindClosestActivePlayerToPos(PlayState* play, const Vec3f* pos, Player* fallbackPlayer) {
     Actor* playerActor;
     Player* closestPlayer = fallbackPlayer;
@@ -1668,6 +1988,11 @@ static Player* Actor_FindClosestActivePlayerToPos(PlayState* play, const Vec3f* 
 
     if ((play == NULL) || (pos == NULL)) {
         return fallbackPlayer;
+    }
+
+    // The updating actor is dealing with this player; another one walking by must not take over.
+    if (sActingPlayer != NULL) {
+        return sActingPlayer;
     }
 
     playerActor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head;
@@ -1781,6 +2106,8 @@ static u32 Actor_GetCommonActivePlayerStateFlags1(PlayState* play) {
     return commonFlags;
 }
 
+static s32 Actor_IsHoldingAnyPlayer(PlayState* play, Actor* actor);
+
 static s32 Actor_IsTalkActorOfAnyActivePlayer(PlayState* play, Actor* actor) {
     Actor* playerActor;
     s32 sanity = 0;
@@ -1830,6 +2157,28 @@ static s32 Actor_IsRoomOccupiedByAnyActivePlayer(PlayState* play, s32 roomNum) {
     return false;
 }
 
+/**
+ * Whether somebody is in this room between these heights. Rooms with several floors only start the fight of the floor
+ * that is being visited.
+ */
+s32 LocalMP_IsAnyPlayerOnFloor(PlayState* play, s32 roomNum, f32 minY, f32 maxY) {
+    Actor* actor;
+
+    if (LocalMP_GetPlayerCount() <= 1) {
+        actor = &GET_PLAYER(play)->actor;
+        return (actor->world.pos.y >= minY) && (actor->world.pos.y <= maxY);
+    }
+
+    for (actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; actor != NULL; actor = actor->next) {
+        if ((actor->id == ACTOR_PLAYER) && (actor->update != NULL) && (actor->room == roomNum) &&
+            (actor->world.pos.y >= minY) && (actor->world.pos.y <= maxY)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 static s32 Actor_HasLiveEnemyInRoom(const ActorContext* actorCtx, s32 roomNum) {
     Actor* enemyActor;
     s32 sanity = 0;
@@ -1849,6 +2198,19 @@ static s32 Actor_HasLiveEnemyInRoom(const ActorContext* actorCtx, s32 roomNum) {
         sanity++;
     }
 
+    return false;
+}
+
+static s32 Actor_IsFocusOfAnyPlayer(PlayState* play, Actor* actor) {
+    Actor* playerActor;
+
+    for (playerActor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; playerActor != NULL;
+         playerActor = playerActor->next) {
+        if ((playerActor->id == ACTOR_PLAYER) && (playerActor->update != NULL) &&
+            (((Player*)playerActor)->focusActor == actor)) {
+            return true;
+        }
+    }
     return false;
 }
 
@@ -1956,6 +2318,20 @@ s32 Player_IsTargetable(Player* player) {
 // being delivered for the duration of a cutscene/door animation. Gating those updates on
 // `PLAYER_STATE1_IN_CUTSCENE` (which the first halted-actor action sets) permanently locks the
 // player in the first action, since the flag can only be cleared by ending that action.
+/** Whether a player is being held in place by this actor, who therefore has to be around to let go again. */
+static s32 Actor_IsHoldingAnyPlayer(PlayState* play, Actor* actor) {
+    Actor* playerActor;
+
+    for (playerActor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; playerActor != NULL;
+         playerActor = playerActor->next) {
+        if ((playerActor->id == ACTOR_PLAYER) && (((Player*)playerActor)->csAction != 0) &&
+            (((Player*)playerActor)->csActor == actor)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 s32 Player_CanReceiveCsAction(Player* player) {
     return (player != NULL) && (player->actor.update != NULL) &&
            !(player->stateFlags1 & PLAYER_STATE1_DEAD);
@@ -2483,8 +2859,8 @@ u32 Actor_ProcessTalkRequest(Actor* actor, PlayState* play) {
     return false;
 }
 
-s32 func_8002F1C4(Actor* actor, PlayState* play, f32 arg2, f32 arg3, u32 exchangeItemId) {
-    Player* player = Actor_GetClosestPlayer(play, actor);
+static s32 Actor_OfferTalkToPlayer(Player* player, Actor* actor, PlayState* play, f32 arg2, f32 arg3,
+                                   u32 exchangeItemId) {
     f32 xzDistToPlayer = Actor_WorldDistXZToActor(actor, &player->actor);
     f32 yDistToPlayer = Actor_HeightDiff(actor, &player->actor);
 
@@ -2492,7 +2868,7 @@ s32 func_8002F1C4(Actor* actor, PlayState* play, f32 arg2, f32 arg3, u32 exchang
     // may be a different player, so compute them against the player being offered the talk.
     // This is convoluted but it seems like it must be a single if statement to match
     if ((player->actor.flags & ACTOR_FLAG_TALK) || ((exchangeItemId != EXCH_ITEM_NONE) && Player_InCsMode(play)) ||
-        (!actor->isTargeted &&
+        (!(actor->isTargeted && (player->focusActor == actor)) &&
          ((arg3 < fabsf(yDistToPlayer)) || (player->talkActorDistance < xzDistToPlayer) ||
           (arg2 < xzDistToPlayer)))) {
         return false;
@@ -2503,6 +2879,21 @@ s32 func_8002F1C4(Actor* actor, PlayState* play, f32 arg2, f32 arg3, u32 exchang
     player->exchangeItemId = exchangeItemId;
 
     return true;
+}
+
+s32 func_8002F1C4(Actor* actor, PlayState* play, f32 arg2, f32 arg3, u32 exchangeItemId) {
+    Player* closest = Actor_GetClosestPlayer(play, actor);
+    s32 offered = Actor_OfferTalkToPlayer(closest, actor, play, arg2, arg3, exchangeItemId);
+    Actor* other;
+
+    // Everybody in range may start the conversation, not only whoever happens to stand closest.
+    for (other = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; other != NULL; other = other->next) {
+        if ((other->id == ACTOR_PLAYER) && (other->update != NULL) && (other != &closest->actor)) {
+            offered |= Actor_OfferTalkToPlayer((Player*)other, actor, play, arg2, arg3, exchangeItemId);
+        }
+    }
+
+    return offered;
 }
 
 s32 func_8002F298(Actor* actor, PlayState* play, f32 arg2, u32 exchangeItemId) {
@@ -3036,6 +3427,17 @@ void Actor_DrawFaroresWindPointer(PlayState* play) {
 
             if (D_8015BC18 == 0.0f) {
                 gSaveContext.respawn[RESPAWN_MODE_TOP] = gSaveContext.respawn[RESPAWN_MODE_DOWN];
+                if (gSaveContext.fw.set && (LocalMP_GetPlayerCount() > 1)) {
+                    // Not always where player 1 came in: see `Player_SetFaroresWindPoint`
+                    gSaveContext.respawn[RESPAWN_MODE_TOP].pos.x = gSaveContext.fw.pos.x;
+                    gSaveContext.respawn[RESPAWN_MODE_TOP].pos.y = gSaveContext.fw.pos.y;
+                    gSaveContext.respawn[RESPAWN_MODE_TOP].pos.z = gSaveContext.fw.pos.z;
+                    gSaveContext.respawn[RESPAWN_MODE_TOP].yaw = gSaveContext.fw.yaw;
+                    gSaveContext.respawn[RESPAWN_MODE_TOP].entranceIndex = gSaveContext.fw.entranceIndex;
+                    gSaveContext.respawn[RESPAWN_MODE_TOP].roomIndex = gSaveContext.fw.roomIndex;
+                    gSaveContext.respawn[RESPAWN_MODE_TOP].tempSwchFlags = gSaveContext.fw.tempSwchFlags;
+                    gSaveContext.respawn[RESPAWN_MODE_TOP].tempCollectFlags = gSaveContext.fw.tempCollectFlags;
+                }
                 gSaveContext.respawn[RESPAWN_MODE_TOP].playerParams = 0x06FF;
                 gSaveContext.respawn[RESPAWN_MODE_TOP].data = 40;
             }
@@ -3125,10 +3527,31 @@ void func_80030488(PlayState* play) {
     LightContext_RemoveLight(play, &play->lightCtx, D_8015BC10);
 }
 
-void Actor_DisableLens(PlayState* play) {
-    if (play->actorCtx.lensActive) {
-        play->actorCtx.lensActive = false;
-        Magic_Reset(play);
+// Bit (port - 1) is set while that player looks through the Lens of Truth. `actorCtx.lensActive` tells whether
+// anybody does (things react to it), and while a split view is drawn whether that view's player does.
+static u8 sLensUsers = 0;
+
+s32 LocalMP_IsLensActiveForPort(s32 controllerPort) {
+    return (controllerPort >= 1) && (controllerPort <= 4) && ((sLensUsers & (1 << (controllerPort - 1))) != 0);
+}
+
+void LocalMP_SetLensForPort(PlayState* play, s32 controllerPort, s32 active) {
+    if ((controllerPort >= 1) && (controllerPort <= 4)) {
+        if (active) {
+            sLensUsers |= 1 << (controllerPort - 1);
+        } else {
+            sLensUsers &= ~(1 << (controllerPort - 1));
+        }
+    }
+    play->actorCtx.lensActive = (sLensUsers != 0);
+}
+
+void Actor_DisableLens(PlayState* play, Player* player) {
+    s32 controllerPort = player->isSecondPlayer ? player->controllerPort : 1;
+
+    if (LocalMP_IsLensActiveForPort(controllerPort)) {
+        LocalMP_SetLensForPort(play, controllerPort, false);
+        Magic_ResetForPlayer(play, player);
     }
 }
 
@@ -3140,6 +3563,7 @@ void func_800304DC(PlayState* play, ActorContext* actorCtx, ActorEntry* actorEnt
     savedSceneFlags = &gSaveContext.sceneFlags[play->sceneNum];
 
     memset(actorCtx, 0, sizeof(*actorCtx));
+    sLensUsers = 0;
 
     Matrix_MtxFCopy(&play->billboardMtxF, &gMtxFClear);
     Matrix_MtxFCopy(&play->viewProjectionMtxF, &gMtxFClear);
@@ -3172,6 +3596,8 @@ u32 D_80116068[ACTORCAT_MAX] = {
     0,
     PLAYER_STATE1_TALKING | PLAYER_STATE1_DEAD | PLAYER_STATE1_IN_ITEM_CS,
 };
+
+void OTRRoom_RestoreRuto(PlayState* play);
 
 void Actor_UpdateAll(PlayState* play, ActorContext* actorCtx) {
     Actor* refActor;
@@ -3219,6 +3645,8 @@ void Actor_UpdateAll(PlayState* play, ActorContext* actorCtx) {
         play->numSetupActors = 0;
         GameInteractor_ExecuteOnSceneSpawnActors();
     }
+
+    OTRRoom_RestoreRuto(play);
 
     if (actorCtx->unk_02 != 0) {
         actorCtx->unk_02--;
@@ -3283,7 +3711,10 @@ void Actor_UpdateAll(PlayState* play, ActorContext* actorCtx) {
             } else {
                 Player* distPlayer = player;
 
-                if (Actor_ShouldTrackClosestPlayer(actor)) {
+                distPlayer = Actor_ChooseActingPlayer(play, actor, player);
+                Actor_BeginActingPlayer(play, distPlayer, player);
+                if ((distPlayer == player) && Actor_ShouldTrackClosestPlayer(actor) &&
+                    (play->csCtx.state == CS_STATE_IDLE)) {
                     distPlayer = Actor_FindClosestActivePlayer(play, actor, player);
                 }
 
@@ -3299,10 +3730,15 @@ void Actor_UpdateAll(PlayState* play, ActorContext* actorCtx) {
                     localMultiplayerRetainedUpdatesEnabled && Actor_IsEnemyCategory(actor) && (actor->room >= 0) &&
                     Actor_IsRoomOccupiedByAnyActivePlayer(play, actor->room);
 
+                // Somebody in the middle of a conversation has to carry on even if no view shows them right now.
+                shouldBypassUpdateCulling =
+                    shouldBypassUpdateCulling || Actor_IsTalkActorOfAnyActivePlayer(play, actor) ||
+                    Actor_IsHoldingAnyPlayer(play, actor);
+
                 if ((DECR(actor->freezeTimer) == 0) &&
                     ((actor->flags & (ACTOR_FLAG_UPDATE_CULLING_DISABLED | ACTOR_FLAG_INSIDE_CULLING_VOLUME)) ||
                      shouldBypassUpdateCulling)) {
-                    actor->isTargeted = Actor_IsTargeted(play, actor);
+                    actor->isTargeted = Actor_IsFocusOfAnyPlayer(play, actor);
 
                     if ((actor->targetPriority != 0) && !Actor_AnyPlayerHasFocusActor(play)) {
                         actor->targetPriority = 0;
@@ -3313,13 +3749,16 @@ void Actor_UpdateAll(PlayState* play, ActorContext* actorCtx) {
                         actor->colorFilterTimer--;
                     }
                     if (GameInteractor_ShouldActorUpdate(actor)) {
+                        sUpdatingActor = actor;
                         actor->update(actor, play);
                         GameInteractor_ExecuteOnActorUpdate(actor);
+                        sUpdatingActor = NULL;
                     }
                     func_8003F8EC(play, &play->colCtx.dyna, actor);
                 }
 
                 CollisionCheck_ResetDamage(&actor->colChkInfo);
+                Actor_EndActingPlayer(play, player);
 
                 actor = actor->next;
             }
@@ -3330,6 +3769,16 @@ void Actor_UpdateAll(PlayState* play, ActorContext* actorCtx) {
         }
     }
 
+    for (actor = actorCtx->actorLists[ACTORCAT_PLAYER].head; actor != NULL; actor = actor->next) {
+        Player* otherPlayer = (Player*)actor;
+
+        if ((actor->id == ACTOR_PLAYER) && (otherPlayer != player) && (otherPlayer->focusActor != NULL) &&
+            (otherPlayer->focusActor->update == NULL)) {
+            Player_ReleaseLockOn(otherPlayer);
+        }
+    }
+
+    player = LocalMP_GetLeader(play);
     actor = player->focusActor;
 
     if ((actor != NULL) && (actor->update == NULL)) {
@@ -3773,13 +4222,39 @@ void func_800315AC(PlayState* play, ActorContext* actorCtx, s32 accumulateCullin
     if ((HREG(64) != 1) || (HREG(72) != 0)) {
         if (play->actorCtx.lensActive) {
             Actor_DrawLensActors(play, invisibleActorCounter, invisibleActors);
-            if ((play->csCtx.state != CS_STATE_IDLE) || Player_InCsMode(play)) {
-                Actor_DisableLens(play);
+            {
+                // Every player looks through a lens of their own: only who is busy puts theirs away.
+                s32 lensActive = play->actorCtx.lensActive;
+                Actor* lensActor;
+
+                for (lensActor = actorCtx->actorLists[ACTORCAT_PLAYER].head; lensActor != NULL;
+                     lensActor = lensActor->next) {
+                    Player* lensPlayer = (Player*)lensActor;
+
+                    if ((lensActor->id == ACTOR_PLAYER) && (lensActor->update != NULL) &&
+                        ((play->csCtx.state != CS_STATE_IDLE) || Player_InBlockingCsMode(play, lensPlayer) ||
+                         (lensPlayer->unk_6AD == 4))) {
+                        Actor_DisableLens(play, lensPlayer);
+                    }
+                }
+                play->actorCtx.lensActive = lensActive && (sLensUsers != 0);
             }
         }
     }
 
-    Actor_DrawFaroresWindPointer(play);
+    {
+        // The light moves on while it is drawn: once per frame, however many views there are.
+        static u32 sLastFrame = 0xFFFFFFFF;
+        RespawnData top = gSaveContext.respawn[RESPAWN_MODE_TOP];
+        s32 fwSet = gSaveContext.fw.set;
+
+        Actor_DrawFaroresWindPointer(play);
+        if ((sLastFrame == play->gameplayFrames) && (LocalMP_GetPlayerCount() > 1)) {
+            gSaveContext.respawn[RESPAWN_MODE_TOP] = top;
+            gSaveContext.fw.set = fwSet;
+        }
+        sLastFrame = play->gameplayFrames;
+    }
 
     if (IREG(32) == 0) {
         Lights_DrawGlow(play);
@@ -4151,11 +4626,22 @@ Actor* Actor_Delete(ActorContext* actorCtx, Actor* actor, PlayState* play) {
         if ((playerActor->id == ACTOR_PLAYER) && (playerActor->update != NULL)) {
             Player* player = (Player*)playerActor;
             if (actor == player->focusActor) {
+                Camera* playerCam = Camera_GetPlayerCamera(play, player);
+
                 Player_ReleaseLockOn(player);
-                Camera_ChangeMode(Play_GetCamera(play, Play_GetActiveCamId(play)), 0);
+                if (playerCam != NULL) {
+                    Camera_ChangeMode(playerCam, CAM_MODE_NORMAL);
+                }
             }
         }
         playerActor = playerActor->next;
+    }
+
+    // Split cameras are not updated while a single full view is up, so they can still refer to this actor.
+    for (s32 camId = 0; camId < NUM_CAMS; camId++) {
+        if ((play->cameraPtrs[camId] != NULL) && (play->cameraPtrs[camId]->target == actor)) {
+            play->cameraPtrs[camId]->target = NULL;
+        }
     }
 
     if (actor == actorCtx->targetCtx.arrowPointedActor) {
@@ -5494,11 +5980,34 @@ u8 func_800355E4(PlayState* play, Collider* collider) {
     return false;
 }
 
+/**
+ * How much health a hit takes off. With enemy health scaling, every player after the first makes enemies tougher.
+ * Spreading the damage does the same as raising the health, but works for enemies and bosses whose behavior depends on
+ * certain health values. What doesn't add up to a whole point yet is kept for the next hit.
+ */
+s32 Actor_ScaleDamage(Actor* actor, s32 damage) {
+    s32 percent = CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.EnemyHealthPerPlayer"), 0);
+    s32 extraPlayers = (LocalMP_GetSoloPort() != 0) ? 0 : (LocalMP_GetPlayerCount() - 1);
+    s32 total;
+
+    // Dark Link isn't touched, he plays by his own rules.
+    if ((percent <= 0) || (extraPlayers <= 0) || (damage <= 0) || (actor->id == ACTOR_EN_TORCH2) ||
+        ((actor->category != ACTORCAT_ENEMY) && (actor->category != ACTORCAT_BOSS))) {
+        return damage;
+    }
+    percent = 100 + (percent * extraPlayers);
+    total = (damage * 100) + actor->colChkInfo.damageCarry;
+    actor->colChkInfo.damageCarry = total % percent;
+    return total / percent;
+}
+
 u8 Actor_ApplyDamage(Actor* actor) {
-    if (actor->colChkInfo.damage >= actor->colChkInfo.health) {
+    s32 damage = Actor_ScaleDamage(actor, actor->colChkInfo.damage);
+
+    if (damage >= actor->colChkInfo.health) {
         actor->colChkInfo.health = 0;
     } else {
-        actor->colChkInfo.health -= actor->colChkInfo.damage;
+        actor->colChkInfo.health -= damage;
     }
 
     return actor->colChkInfo.health;

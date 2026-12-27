@@ -768,6 +768,254 @@ void Minimap_DrawCompassIcons(PlayState* play) {
     }
 }
 
+static void Minimap_DrawSharedIcon(PlayState* play, f32 left, f32 top, f32 scale, s16 iconX, s16 iconY, s32 mapWidth) {
+    f32 size = 8.0f * scale;
+    f32 x = CVarGetInteger(CVAR_ENHANCEMENT("MirroredWorld"), 0) ? (mapWidth - iconX - 6) : iconX;
+    f32 y = top + iconY * scale;
+
+    x = left + x * scale;
+
+    OPEN_DISPS(play->state.gfxCtx);
+
+    gDPLoadTextureBlock(OVERLAY_DISP++, gMapDungeonEntranceIconTex, G_IM_FMT_RGBA, G_IM_SIZ_16b, 8, 8, 0,
+                        G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD,
+                        G_TX_NOLOD);
+    gSPWideTextureRectangle(OVERLAY_DISP++, (s32)(x * 4.0f), (s32)(y * 4.0f), (s32)((x + size) * 4.0f),
+                            (s32)((y + size) * 4.0f), G_TX_RENDERTILE, 0, 0, (s32)(1024.0f / scale),
+                            (s32)(1024.0f / scale));
+
+    CLOSE_DISPS(play->state.gfxCtx);
+}
+
+/**
+ * Which part of a dungeon's map a player is on: their room, or another layer of it (rooms with several floors have one
+ * map for each). The normal game only keeps track of this for player 1.
+ */
+static s32 Minimap_GetPlayerMapRoom(PlayState* play, Player* player) {
+    static s16 sScene = -1;
+    static s16 sRoom[4] = { -1, -1, -1, -1 };
+    static s16 sMapRoom[4] = { -1, -1, -1, -1 };
+    s32 slot = CLAMP(player->controllerPort, 1, 4) - 1;
+    s32 mapIndex = gSaveContext.mapIndex;
+    s32 floor;
+    s32 i;
+
+    if (sScene != play->sceneNum) {
+        sScene = play->sceneNum;
+        for (i = 0; i < 4; i++) {
+            sRoom[i] = -1;
+        }
+    }
+
+    if ((sRoom[slot] != player->actor.room) || (sRoom[slot] < 0)) {
+        sRoom[slot] = player->actor.room;
+        sMapRoom[slot] = (player->actor.room >= 0) ? player->actor.room : play->roomCtx.curRoom.num;
+    }
+
+    for (floor = 0; floor < 8; floor++) {
+        if (player->actor.world.pos.y > gMapData->floorCoordY[mapIndex][floor]) {
+            break;
+        }
+    }
+    for (i = 0; i < gMapData->switchEntryCount[mapIndex]; i++) {
+        if ((sMapRoom[slot] == gMapData->switchFromRoom[mapIndex][i]) &&
+            (floor == gMapData->switchFromFloor[mapIndex][i])) {
+            sMapRoom[slot] = gMapData->switchToRoom[mapIndex][i];
+            break;
+        }
+    }
+
+    if ((sMapRoom[slot] < 0) || (sMapRoom[slot] >= gMapData->dgnMinimapCount[mapIndex])) {
+        return play->interfaceCtx.mapRoomNum;
+    }
+    return sMapRoom[slot];
+}
+
+/**
+ * A small map for one player, with its bottom right corner at `right`, `bottom`. Everybody who is on it gets an arrow
+ * in their colour; the player's own one is bigger.
+ */
+static void Minimap_DrawForPlayer(PlayState* play, Player* owner, f32 right, f32 bottom, f32 scale) {
+    s32 mapIndex = gSaveContext.mapIndex;
+    s32 inDungeon = (play->sceneNum >= SCENE_DEKU_TREE) && (play->sceneNum <= SCENE_ICE_CAVERN);
+    s32 inOverworld = (play->sceneNum >= SCENE_HYRULE_FIELD) && (play->sceneNum <= SCENE_OUTSIDE_GANONS_CASTLE);
+    s32 mirrored = CVarGetInteger(CVAR_ENHANCEMENT("MirroredWorld"), 0);
+    s32 hasMap = inOverworld || CHECK_DUNGEON_ITEM(DUNGEON_MAP, mapIndex);
+    s32 hasCompass = inOverworld || CHECK_DUNGEON_ITEM(DUNGEON_COMPASS, mapIndex);
+    s32 mapRoom = 0;
+    char* mapTexture = play->interfaceCtx.mapSegmentName[0];
+    f32 compassX = R_COMPASS_OFFSET_X;
+    f32 compassY = R_COMPASS_OFFSET_Y;
+    s32 pass;
+    Color_RGB8 mapColor = { 0, 255, 255 };
+    s32 mapX;
+    s32 mapY;
+    s32 width;
+    s32 height;
+    f32 left;
+    f32 top;
+    Actor* actor;
+
+    if ((!inDungeon && !inOverworld) || (gMapData == NULL)) {
+        return;
+    }
+
+    if (CVarGetInteger(CVAR_COSMETIC("HUD.Minimap.Changed"), 0)) {
+        mapColor = CVarGetColor24(CVAR_COSMETIC("HUD.Minimap.Value"), mapColor);
+    }
+
+    if (inDungeon) {
+        mapX = R_DGN_MINIMAP_X;
+        mapY = R_DGN_MINIMAP_Y;
+        width = 96;
+        height = 85;
+        mapRoom = Minimap_GetPlayerMapRoom(play, owner);
+        mapTexture = minimapTableDangeon[gMapData->dgnMinimapTexIndexOffset[mapIndex] + mapRoom];
+        compassX = gMapData->roomCompassOffsetX[mapIndex][mapRoom];
+        compassY = gMapData->roomCompassOffsetY[mapIndex][mapRoom];
+    } else {
+        mapX = R_OW_MINIMAP_X;
+        mapY = R_OW_MINIMAP_Y;
+        width = gMapData->owMinimapWidth[mapIndex];
+        height = gMapData->owMinimapHeight[mapIndex];
+    }
+
+    left = right - width * scale;
+    top = bottom - height * scale;
+
+    OPEN_DISPS(play->state.gfxCtx);
+
+    Gfx_SetupDL_39Overlay(play->state.gfxCtx);
+
+    if (hasMap) {
+        u8 mirrorMode = mirrored ? G_TX_MIRROR : G_TX_NOMIRROR;
+
+        if (inDungeon) {
+            gDPSetCombineLERP(OVERLAY_DISP++, 1, 0, PRIMITIVE, 0, TEXEL0, 0, PRIMITIVE, 0, 1, 0, PRIMITIVE, 0, TEXEL0, 0,
+                              PRIMITIVE, 0);
+        } else {
+            gDPSetCombineMode(OVERLAY_DISP++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
+        }
+        gDPSetPrimColor(OVERLAY_DISP++, 0, 0, mapColor.r, mapColor.g, mapColor.b, play->interfaceCtx.minimapAlpha);
+        if (inDungeon) {
+            gDPLoadTextureBlock_4b(OVERLAY_DISP++, mapTexture, G_IM_FMT_I, width, height, 0,
+                                   mirrorMode | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOMASK,
+                                   G_TX_NOLOD, G_TX_NOLOD);
+        } else {
+            gDPLoadTextureBlock_4b(OVERLAY_DISP++, mapTexture, G_IM_FMT_IA, width, height, 0,
+                                   mirrorMode | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOMASK,
+                                   G_TX_NOLOD, G_TX_NOLOD);
+        }
+        gSPWideTextureRectangle(OVERLAY_DISP++, (s32)(left * 4.0f), (s32)(top * 4.0f),
+                                (s32)((left + width * scale) * 4.0f), (s32)((top + height * scale) * 4.0f),
+                                G_TX_RENDERTILE, mirrored ? (width << 5) : 0, 0, (s32)(1024.0f / scale),
+                                (s32)(1024.0f / scale));
+    }
+
+    if (inOverworld) {
+        s32 alwaysShow = CVarGetInteger(CVAR_ENHANCEMENT("AlwaysShowDungeonMinimapIcon"), 0);
+        s32 icon = sEntranceIconMapIndex;
+
+        if ((((play->sceneNum != SCENE_KAKARIKO_VILLAGE) && (play->sceneNum != SCENE_KOKIRI_FOREST) &&
+              (play->sceneNum != SCENE_ZORAS_FOUNTAIN)) ||
+             (LINK_AGE_IN_YEARS != YEARS_ADULT)) &&
+            (icon < 20) && (gMapData->owEntranceIconPosY[icon] != 0) &&
+            ((gMapData->owEntranceFlag[icon] == 0xFFFF) || alwaysShow ||
+             (gSaveContext.infTable[26] & gBitFlags[gMapData->owEntranceFlag[mapIndex]]))) {
+            Minimap_DrawSharedIcon(play, left, top, scale, gMapData->owEntranceIconPosX[icon] - mapX,
+                                   (gMapData->owEntranceIconPosY[icon] & 0x3FF) - mapY, width);
+        }
+        if ((play->sceneNum == SCENE_ZORAS_FOUNTAIN) && ((gSaveContext.infTable[26] & gBitFlags[9]) || alwaysShow)) {
+            Minimap_DrawSharedIcon(play, left, top, scale, 270 - mapX, 154 - mapY, width);
+        }
+    }
+
+    if (hasCompass && (play->interfaceCtx.minimapAlpha >= 0xAA)) {
+        if (inDungeon) {
+            MapMark_DrawShared(play, mapRoom, left, top, scale);
+        }
+
+        Gfx_SetupDL_42Overlay(play->state.gfxCtx);
+        gSPMatrix(OVERLAY_DISP++, &gMtxClear, G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+        gDPSetCombineMode(OVERLAY_DISP++, G_CC_PRIMITIVE, G_CC_PRIMITIVE);
+
+        // The others first, so that the player's own arrow is on top.
+        for (pass = 0; pass < 2; pass++) {
+        for (actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; actor != NULL; actor = actor->next) {
+            Player* player = (Player*)actor;
+            Color_RGB8 color;
+            f32 arrowScale = (player == owner) ? 0.3f : 0.2f;
+            f32 x;
+            f32 y;
+
+            if ((actor->id != ACTOR_PLAYER) || (actor->update == NULL) || ((player == owner) != (pass == 1))) {
+                continue;
+            }
+            // A dungeon map only shows one room.
+            if (inDungeon && (player != owner) && (Minimap_GetPlayerMapRoom(play, player) != mapRoom)) {
+                continue;
+            }
+
+            // Where the normal map would put the arrow, from that map's corner.
+            x = (compassX + actor->world.pos.x / R_COMPASS_SCALE_X) / 10.0f + SCREEN_WIDTH / 2 - mapX;
+            y = SCREEN_HEIGHT / 2 - (compassY - actor->world.pos.z / R_COMPASS_SCALE_Y) / 10.0f - mapY;
+            if (mirrored) {
+                x = width - x;
+            }
+            x = CLAMP(x, 0.0f, width);
+            y = CLAMP(y, 0.0f, height);
+
+            Matrix_Translate(left + x * scale - SCREEN_WIDTH / 2, SCREEN_HEIGHT / 2 - (top + y * scale), 0.0f,
+                             MTXMODE_NEW);
+            Matrix_Scale(arrowScale, arrowScale, arrowScale, MTXMODE_APPLY);
+            Matrix_RotateX(-1.6f, MTXMODE_APPLY);
+            Matrix_RotateY((((0x7FFF - actor->shape.rot.y) / 0x400) * (mirrored ? -1 : 1)) / 10.0f, MTXMODE_APPLY);
+            gSPMatrix(OVERLAY_DISP++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+
+            // Tunic colours are dark; lighten them so that they stand out against the map.
+            color = LocalMP_GetPlayerColor(player->controllerPort);
+            gDPSetPrimColor(OVERLAY_DISP++, 0, 0xFF, 85 + color.r * 2 / 3, 85 + color.g * 2 / 3, 85 + color.b * 2 / 3,
+                            255);
+            gSPDisplayList(OVERLAY_DISP++, gCompassArrowDL);
+        }
+        }
+        Gfx_SetupDL_39Overlay(play->state.gfxCtx);
+    }
+
+    CLOSE_DISPS(play->state.gfxCtx);
+}
+
+/** Split screen: every player gets a small map in the corner of their own view. */
+static void Minimap_DrawForAll(PlayState* play) {
+    s32 playerCount = LocalMP_GetPlayerCount();
+    f32 scale = (playerCount == 2) ? 0.65f : 0.5f;
+    f32 screenLeft = OTRGetDimensionFromLeftEdge(0.0f);
+    f32 wideScale = (OTRGetDimensionFromRightEdge(SCREEN_WIDTH) - screenLeft) / SCREEN_WIDTH;
+    s32 port;
+
+    if (!LocalMP_IsHudSplit()) {
+        // One view for everybody, one map.
+        Player* player1 = LocalMP_FindPlayerByPort(play, 1);
+
+        if (player1 != NULL) {
+            Minimap_DrawForPlayer(play, player1, OTRGetDimensionFromRightEdge(SCREEN_WIDTH) - 6.0f,
+                                  SCREEN_HEIGHT - 6.0f, scale);
+        }
+        return;
+    }
+
+    for (port = 1; port <= playerCount; port++) {
+        Player* player = LocalMP_FindPlayerByPort(play, port);
+        Viewport viewport;
+
+        if (player != NULL) {
+            LocalMP_GetSplitViewport(playerCount, port - 1, &viewport);
+            Minimap_DrawForPlayer(play, player, screenLeft + viewport.rightX * wideScale - 6.0f,
+                                  viewport.bottomY - 6.0f, scale);
+        }
+    }
+}
+
 void Minimap_Draw(PlayState* play) {
     s32 pad[2];
     InterfaceContext* interfaceCtx = &play->interfaceCtx;
@@ -778,6 +1026,17 @@ void Minimap_Draw(PlayState* play) {
     }
 
     R_MINIMAP_DISABLED = !CVarGetInteger(CVAR_ENHANCEMENT("ShowMinimap"), 1);
+
+    if (LocalMP_GetPlayerCount() > 1) {
+        s32 posType = CVarGetInteger(CVAR_COSMETIC("HUD.Minimap.PosType"), 0);
+
+        if (posType == ORIGINAL_LOCATION) {
+            if ((play->pauseCtx.state < 4) && !R_MINIMAP_DISABLED) {
+                Minimap_DrawForAll(play);
+            }
+            return;
+        }
+    }
 
     OPEN_DISPS(play->state.gfxCtx);
 

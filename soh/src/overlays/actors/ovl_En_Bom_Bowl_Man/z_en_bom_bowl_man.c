@@ -100,6 +100,7 @@ void EnBomBowlMan_Init(Actor* thisx, PlayState* play2) {
 void EnBomBowlMan_Destroy(Actor* thisx, PlayState* play) {
     EnBomBowlMan* this = (EnBomBowlMan*)thisx;
 
+    LocalMP_EndMinigame();
     ResourceMgr_UnregisterSkeleton(&this->skelAnime);
 }
 
@@ -319,6 +320,7 @@ void EnBomBowlMan_HandlePlayChoice(EnBomBowlMan* this, PlayState* play) {
             case 0: // Yes
                 if (gSaveContext.rupees >= 30) {
                     Rupees_ChangeBy(-30);
+                    LocalMP_SetMinigamePlayer(GET_PLAYER(play));
                     this->minigamePlayStatus = 1;
                     this->wallStatus[0] = this->wallStatus[1] = 0;
                     if (CVarGetInteger(CVAR_ENHANCEMENT("CustomizeBombchuBowling"), 0)) {
@@ -379,6 +381,9 @@ void func_809C41FC(EnBomBowlMan* this, PlayState* play) {
         } else {
             if (this->gameResult == 2) {
                 Player_SetCsActionWithHaltedActors(play, NULL, 7);
+            }
+            if (this->minigamePlayStatus == 0) {
+                LocalMP_EndMinigame();
             }
             this->actionFunc = EnBomBowMan_SetupRunGame;
         }

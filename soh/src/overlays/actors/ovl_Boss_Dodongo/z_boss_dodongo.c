@@ -425,7 +425,11 @@ void BossDodongo_IntroCutscene(BossDodongo* this, PlayState* play) {
     Vec3f sp54;
     Vec3f sp48;
 
-    player = GET_PLAYER(play);
+    // One and the same player all along, whoever jumped down first: player 1, unless they are knocked out.
+    player = LocalMP_FindPlayerByPort(play, 1);
+    if ((player == NULL) || (player->stateFlags1 & PLAYER_STATE1_DEAD)) {
+        player = GET_PLAYER(play);
+    }
     camera = Play_GetCamera(play, MAIN_CAM);
 
     if (this->unk_196 != 0) {
@@ -442,7 +446,12 @@ void BossDodongo_IntroCutscene(BossDodongo* this, PlayState* play) {
 
     switch (this->csState) {
         case 0:
-            if (player->actor.world.pos.y < -1223.76f) {
+            // Anybody jumping down starts the fight
+            for (Actor* other = play->actorCtx.actorLists[ACTORCAT_PLAYER].head;
+                 (other != NULL) && (this->csState == 0); other = other->next) {
+                if (other->world.pos.y >= -1223.76f) {
+                    continue;
+                }
                 this->csState = 1;
                 this->actor.world.pos.x = -1390.0f;
                 this->actor.world.pos.z = -3374.0f;
@@ -451,6 +460,12 @@ void BossDodongo_IntroCutscene(BossDodongo* this, PlayState* play) {
             break;
         case 1:
             func_80064520(play, &play->csCtx);
+            {
+                // The whole party comes along. Whoever stayed up in the tunnel could leave through the boss door.
+                Vec3f arena = { -890.0f, -1523.76f, -2804.0f };
+
+                LocalMP_GatherAt(play, &arena, 0x3FFF);
+            }
                 Player_SetCsActionWithHaltedActors(play, &this->actor, 1);
                 Play_ClearAllSubCameras(play);
                 this->cutsceneCamera = Play_CreateSubCamera(play);
@@ -738,7 +753,7 @@ void BossDodongo_Explode(BossDodongo* this, PlayState* play) {
         Audio_PlayActorSound2(&this->actor, NA_SE_IT_BOMB_EXPLOSION);
         Audio_PlayActorSound2(&this->actor, NA_SE_EN_DODO_K_DAMAGE);
         func_80033E88(&this->actor, play, 4, 10);
-        this->health -= 2;
+        this->health -= Actor_ScaleDamage(&this->actor, 2);
 
         // make sure not to die from the bomb explosion
         if (this->health <= 0) {
@@ -1519,7 +1534,7 @@ void BossDodongo_UpdateDamage(BossDodongo* this, PlayState* play) {
                     Audio_PlayActorSound2(&this->actor, NA_SE_EN_DODO_K_DAMAGE);
                     BossDodongo_SetupDamaged(this);
                     this->unk_1C0 = 5;
-                    this->health -= swordDamage;
+                    this->health -= Actor_ScaleDamage(&this->actor, swordDamage);
                 }
             }
         }

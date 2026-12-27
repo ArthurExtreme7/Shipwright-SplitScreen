@@ -3827,6 +3827,19 @@ void KaleidoScope_UpdateDungeonMap(PlayState* play) {
     }
 }
 
+/** Continuing after a game over gets players 2-4 back on their feet too, with as many hearts as player 1. */
+static void KaleidoScope_RefillSecondaryHealthAfterGameOver(void) {
+    s16* secondaryHealth[] = { &gSaveContext.health2, &gSaveContext.health3, &gSaveContext.health4 };
+    s32 i;
+
+    for (i = 0; i < ARRAY_COUNT(secondaryHealth); i++) {
+        // Whoever was not knocked out (e.g. somebody not taking part right now) keeps their hearts.
+        if (*secondaryHealth[i] <= 0) {
+            *secondaryHealth[i] = gSaveContext.health;
+        }
+    }
+}
+
 void KaleidoScope_Update(PlayState* play) {
     static s16 D_8082B258 = 0;
     static s16 D_8082B25C = 10;
@@ -4778,6 +4791,7 @@ void KaleidoScope_Update(PlayState* play) {
                         gSaveContext.health = CVarGetInteger(CVAR_ENHANCEMENT("FullHealthSpawn"), 0)
                                                   ? gSaveContext.healthCapacity
                                                   : STARTING_HEALTH;
+                        KaleidoScope_RefillSecondaryHealthAfterGameOver();
                         Audio_QueueSeqCmd(0xF << 28 | SEQ_PLAYER_BGM_MAIN << 24 | 0xA);
                         gSaveContext.healthAccumulator = 0;
                         gSaveContext.magicState = MAGIC_STATE_IDLE;

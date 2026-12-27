@@ -40,9 +40,48 @@ static void SaveContext_ResetSecondaryPlayerStats(SaveContext& saveContext) {
     saveContext.isDoubleMagicAcquired2 = 0;
     saveContext.healthCapacity3 = 0;
     saveContext.health3 = 0;
+
+    LocalMPSaveData& localMP = saveContext.ship.localMP;
+    for (int i = 0; i < 2; i++) {
+        localMP.magicLevel[i] = 0;
+        localMP.magic[i] = MAGIC_NORMAL_METER;
+        localMP.isMagicAcquired[i] = 0;
+        localMP.isDoubleMagicAcquired[i] = 0;
+    }
+    localMP.p4QuickItem = ITEM_NONE;
+    localMP.p4QuickItemSlot = SLOT_NONE;
+    for (int i = 0; i < 4; i++) {
+        localMP.secondSlotItem[i] = ITEM_NONE;
+        localMP.secondSlotInventorySlot[i] = SLOT_NONE;
+    }
+}
+
+// Keys of the save file entries for LocalMPSaveData, by player.
+static std::string LocalMPSaveKey(const char* name, int player) {
+    return std::string(name) + std::to_string(player);
 }
 
 static void SaveContext_LoadSecondaryPlayerSaveData() {
+    LocalMPSaveData& localMP = gSaveContext.ship.localMP;
+    for (int i = 0; i < 2; i++) {
+        SaveManager::Instance->LoadData(LocalMPSaveKey("magicLevel", i + 3), localMP.magicLevel[i],
+                                        static_cast<s8>(0));
+        SaveManager::Instance->LoadData(LocalMPSaveKey("magic", i + 3), localMP.magic[i],
+                                        static_cast<s8>(MAGIC_NORMAL_METER));
+        SaveManager::Instance->LoadData(LocalMPSaveKey("isMagicAcquired", i + 3), localMP.isMagicAcquired[i],
+                                        static_cast<u8>(0));
+        SaveManager::Instance->LoadData(LocalMPSaveKey("isDoubleMagicAcquired", i + 3),
+                                        localMP.isDoubleMagicAcquired[i], static_cast<u8>(0));
+    }
+    SaveManager::Instance->LoadData("quickItem4", localMP.p4QuickItem, static_cast<u8>(ITEM_NONE));
+    SaveManager::Instance->LoadData("quickItemSlot4", localMP.p4QuickItemSlot, static_cast<s16>(SLOT_NONE));
+    for (int i = 0; i < 4; i++) {
+        SaveManager::Instance->LoadData(LocalMPSaveKey("secondQuickItem", i + 1), localMP.secondSlotItem[i],
+                                        static_cast<u8>(ITEM_NONE));
+        SaveManager::Instance->LoadData(LocalMPSaveKey("secondQuickItemSlot", i + 1),
+                                        localMP.secondSlotInventorySlot[i], static_cast<s16>(SLOT_NONE));
+    }
+
     SaveManager::Instance->LoadData("healthCapacity4", gSaveContext.healthCapacity4, static_cast<s16>(0));
     SaveManager::Instance->LoadData("health4", gSaveContext.health4, static_cast<s16>(0));
     SaveManager::Instance->LoadData("healthCapacity2", gSaveContext.healthCapacity2, static_cast<s16>(0));
@@ -61,6 +100,22 @@ static void SaveContext_LoadSecondaryPlayerSaveData() {
 }
 
 static void SaveContext_SaveSecondaryPlayerSaveData(const SaveContext* saveContext) {
+    const LocalMPSaveData& localMP = saveContext->ship.localMP;
+    for (int i = 0; i < 2; i++) {
+        SaveManager::Instance->SaveData(LocalMPSaveKey("magicLevel", i + 3), localMP.magicLevel[i]);
+        SaveManager::Instance->SaveData(LocalMPSaveKey("magic", i + 3), localMP.magic[i]);
+        SaveManager::Instance->SaveData(LocalMPSaveKey("isMagicAcquired", i + 3), localMP.isMagicAcquired[i]);
+        SaveManager::Instance->SaveData(LocalMPSaveKey("isDoubleMagicAcquired", i + 3),
+                                        localMP.isDoubleMagicAcquired[i]);
+    }
+    SaveManager::Instance->SaveData("quickItem4", localMP.p4QuickItem);
+    SaveManager::Instance->SaveData("quickItemSlot4", localMP.p4QuickItemSlot);
+    for (int i = 0; i < 4; i++) {
+        SaveManager::Instance->SaveData(LocalMPSaveKey("secondQuickItem", i + 1), localMP.secondSlotItem[i]);
+        SaveManager::Instance->SaveData(LocalMPSaveKey("secondQuickItemSlot", i + 1),
+                                        localMP.secondSlotInventorySlot[i]);
+    }
+
     SaveManager::Instance->SaveData("healthCapacity4", saveContext->healthCapacity4);
     SaveManager::Instance->SaveData("health4", saveContext->health4);
     SaveManager::Instance->SaveData("healthCapacity2", saveContext->healthCapacity2);
@@ -1269,6 +1324,7 @@ void SaveManager::SaveSection(int fileNum, int sectionID, bool threaded) {
     }
     auto saveContext = new SaveContext;
     memcpy(saveContext, &gSaveContext, sizeof(gSaveContext));
+    Interface_StoreExtraSaveData(&saveContext->ship.localMP);
     if (threaded) {
         smThreadPool->detach_task(std::bind(&SaveManager::SaveFileThreaded, this, fileNum, saveContext, sectionID));
     } else {

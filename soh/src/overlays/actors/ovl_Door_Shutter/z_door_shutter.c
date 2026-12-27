@@ -386,7 +386,7 @@ s32 func_809968D4(DoorShutter* this, PlayState* play, Player** outPlayer) {
 }
 
 static s32 DoorShutter_SecondaryPlayersCanTrigger(PlayState* play) {
-    return !CVarGetInteger(LOCAL_MP_DISABLED_CVAR, 0) && CVarGetInteger(LOCAL_MP_SECONDARY_AREA_LOAD_CVAR, 0);
+    return LocalMP_CanEveryoneLoadAreas();
 }
 
 static s32 DoorShutter_AnyActivePlayerCanUpdate(PlayState* play) {
@@ -426,6 +426,11 @@ static Player* DoorShutter_GetTriggerPlayer(PlayState* play, DoorShutter* this) 
 
     if (mainPlayer == NULL) {
         return NULL;
+    }
+
+    // Rooms are swapped by where this player ends up, so it must be the one who went through and not the closest one.
+    if ((this->openerPort != 0) && (LocalMP_FindPlayerByPort(play, this->openerPort) != NULL)) {
+        return LocalMP_FindPlayerByPort(play, this->openerPort);
     }
 
     if (!DoorShutter_SecondaryPlayersCanTrigger(play)) {
@@ -514,7 +519,8 @@ void func_80996B0C(DoorShutter* this, PlayState* play) {
 
 void func_80996C60(DoorShutter* this, PlayState* play) {
     if (this->dyna.actor.category == ACTORCAT_DOOR) {
-        Player* mainPlayer = GET_PLAYER(play);
+        Player* mainPlayer =
+            (LocalMP_GetPlayerCount() > 1) ? LocalMP_FindPlayerByPort(play, 1) : GET_PLAYER(play);
         Player* player = DoorShutter_GetTriggerPlayer(play, this);
         Actor* doorCamActor = &this->dyna.actor;
         s32 sp38 = this->unk_16C;
@@ -768,8 +774,52 @@ void func_80997744(DoorShutter* this, PlayState* play) {
     osSyncPrintf("FHG SAKU END !!\n");
 }
 
+/**
+ * A door is barred for the room it currently counts to, which is where the only player would be. When rooms stay loaded
+ * around several players it has to go by the side of whoever stands in front of it: a fight inside must not keep the
+ * others from joining.
+ */
+static void DoorShutter_FaceVisitor(DoorShutter* this, PlayState* play) {
+    TransitionActorEntry* transitionEntry;
+    Player* visitor = NULL;
+    s8 room;
+
+    if ((LocalMP_GetPlayerCount() <= 1) || !DoorShutter_SecondaryPlayersCanTrigger(play) ||
+        (this->dyna.actor.category != ACTORCAT_DOOR) || (this->dyna.actor.room < 0) || (this->unk_164 != 0) ||
+        (play->roomCtx.status != 0)) {
+        return;
+    }
+    if ((this->doorType != SHUTTER_FRONT_CLEAR) && (this->doorType != SHUTTER_FRONT_SWITCH) &&
+        (this->doorType != SHUTTER_BACK_LOCKED) && (this->doorType != SHUTTER_FRONT_SWITCH_BACK_CLEAR)) {
+        return;
+    }
+    // Only while it stands still
+    if ((this->actionFunc != func_80996A54) && (this->actionFunc != func_80996B00) &&
+        (this->actionFunc != func_80996B0C) && (this->actionFunc != func_80996EE8) &&
+        (this->actionFunc != func_80996F98)) {
+        return;
+    }
+    if ((func_809968D4(this, play, &visitor) == 0) || (visitor == NULL)) {
+        return;
+    }
+
+    transitionEntry = &play->transiActorCtx.list[(u16)this->dyna.actor.params >> 0xA];
+    room = visitor->actor.room;
+    if ((room == this->dyna.actor.room) || (transitionEntry->sides[0].room == transitionEntry->sides[1].room) ||
+        ((room != transitionEntry->sides[0].room) && (room != transitionEntry->sides[1].room))) {
+        return;
+    }
+
+    this->dyna.actor.room = room;
+    if (!DoorShutter_SetupDoor(this, play)) {
+        this->unk_170 = 0.0f;
+    }
+}
+
 void DoorShutter_Update(Actor* thisx, PlayState* play) {
     DoorShutter* this = (DoorShutter*)thisx;
+
+    DoorShutter_FaceVisitor(this, play);
 
     if (DoorShutter_AnyActivePlayerCanUpdate(play) || (this->actionFunc == DoorShutter_SetupType)) {
         this->actionFunc(this, play);

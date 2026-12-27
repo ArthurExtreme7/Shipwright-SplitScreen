@@ -14,15 +14,18 @@ extern PlayState* gPlayState;
 
 #define MAX_ROCS_USES 1
 
-static uint8_t rocsUseCount = 0;
-static uint8_t groundTimer = 0;
+// By player.
+static uint8_t rocsUseCounts[4] = { 0 };
+static uint8_t groundTimers[4] = { 0 };
 static f32 effectsScale = 1.0f;
 
 void RegisterRocsFeather() {
     bool shouldRegister = IS_RANDO && RAND_GET_OPTION(RSK_ROCS_FEATHER);
 
     COND_HOOK(OnPlayerUpdate, shouldRegister, []() {
-        Player* player = GET_PLAYER(gPlayState);
+        Player* player = LocalMP_GetUpdatingPlayer(gPlayState);
+        uint8_t& rocsUseCount = rocsUseCounts[CLAMP(player->controllerPort, 1, 4) - 1];
+        uint8_t& groundTimer = groundTimers[CLAMP(player->controllerPort, 1, 4) - 1];
 
         // Reset Rocs count when touching the ground for 3+ frames
         if (player->actor.bgCheckFlags & 1) {
@@ -44,11 +47,11 @@ void RegisterRocsFeather() {
         // Roc's Feather behaviour
         if (usedItem == ITEM_ROCS_FEATHER) {
             *should = false;
+            Player* player = LocalMP_GetUpdatingPlayer(gPlayState);
+            uint8_t& rocsUseCount = rocsUseCounts[CLAMP(player->controllerPort, 1, 4) - 1];
 
             if (rocsUseCount < MAX_ROCS_USES) {
                 rocsUseCount++;
-
-                Player* player = GET_PLAYER(gPlayState);
 
                 func_80838940(player, (LinkAnimationHeader*)&gPlayerAnim_link_rocs_feather_jump, 5.8f, gPlayState, 0);
 

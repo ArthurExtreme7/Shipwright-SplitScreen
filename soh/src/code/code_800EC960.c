@@ -1185,9 +1185,15 @@ OcarinaSongInfo gOcarinaSongNotes[OCARINA_SONG_MAX] = {
  */
 u32 sAudioUpdateStartTime; // 8016B7A0
 u32 sAudioUpdateEndTime;
-f32 D_8016B7A8;
-f32 D_8016B7AC;
-f32 D_8016B7B0;
+// Playing sounds keep pointers to these, so every step gets its own set. (Several players walk at the same time.)
+#define STEP_SFX_SLOTS 16
+static f32 sStepVol[STEP_SFX_SLOTS];
+static f32 sStepMetalVol[STEP_SFX_SLOTS];
+static f32 sStepFreq[STEP_SFX_SLOTS];
+static u8 sStepSlot = 0;
+#define D_8016B7A8 sStepVol[sStepSlot]
+#define D_8016B7AC sStepMetalVol[sStepSlot]
+#define D_8016B7B0 sStepFreq[sStepSlot]
 f32 D_8016B7B4;
 FreqLerp sRiverFreqScaleLerp;
 FreqLerp sWaterfallFreqScaleLerp;
@@ -1291,8 +1297,9 @@ void Audio_OcaUpdateBtnMap(bool customControls) {
 }
 
 void Audio_GetOcaInput(void) {
+    extern s32 gLocalMPOcarinaPadIndex;
     Input inputs[4];
-    Input* input = &inputs[0];
+    Input* input = &inputs[gLocalMPOcarinaPadIndex]; // the player holding the ocarina
     u32 sp18;
 
     sp18 = sCurOcarinaBtnPress;
@@ -4055,6 +4062,8 @@ void func_800F3F3C(u8 arg0) {
 f32 func_800F3F84(f32 arg0) {
     f32 ret = 1.0f;
 
+    sStepSlot = (sStepSlot + 1) % STEP_SFX_SLOTS;
+
     if (arg0 > 6.0f) {
         D_8016B7A8 = 1.0f;
         D_8016B7B0 = 1.1f;
@@ -4112,25 +4121,44 @@ void Audio_PlaySoundRandom(Vec3f* pos, u16 baseSfxId, u8 randLim) {
 }
 
 void func_800F4254(Vec3f* pos, u8 level) {
+    // One charge per player, told apart by the position of their sound.
+    static Vec3f* sChargePos[4];
+    static u8 sChargeLevel[4];
+    static f32 sChargeFreq[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    static u8 sNextCharge = 0;
+    u8 slot;
+
+    for (slot = 0; slot < 4; slot++) {
+        if (sChargePos[slot] == pos) {
+            break;
+        }
+    }
+    if (slot == 4) {
+        slot = sNextCharge;
+        sNextCharge = (sNextCharge + 1) % 4;
+        sChargePos[slot] = pos;
+        sChargeLevel[slot] = 0;
+    }
+
     level &= 3;
-    if (level != sPrevChargeLevel) {
-        D_801305F4 = D_801305E4[level];
+    if (level != sChargeLevel[slot]) {
+        sChargeFreq[slot] = D_801305E4[level];
         switch (level) {
             case 1:
-                Audio_PlaySoundGeneral(NA_SE_PL_SWORD_CHARGE, pos, 4, &D_801305F4, &gSfxDefaultFreqAndVolScale,
+                Audio_PlaySoundGeneral(NA_SE_PL_SWORD_CHARGE, pos, 4, &sChargeFreq[slot], &gSfxDefaultFreqAndVolScale,
                                        &gSfxDefaultReverb);
                 break;
             case 2:
-                Audio_PlaySoundGeneral(NA_SE_PL_SWORD_CHARGE, pos, 4, &D_801305F4, &gSfxDefaultFreqAndVolScale,
+                Audio_PlaySoundGeneral(NA_SE_PL_SWORD_CHARGE, pos, 4, &sChargeFreq[slot], &gSfxDefaultFreqAndVolScale,
                                        &gSfxDefaultReverb);
                 break;
         }
 
-        sPrevChargeLevel = level;
+        sChargeLevel[slot] = level;
     }
 
     if (level != 0) {
-        Audio_PlaySoundGeneral(NA_SE_IT_SWORD_CHARGE - SFX_FLAG, pos, 4, &D_801305F4, &gSfxDefaultFreqAndVolScale,
+        Audio_PlaySoundGeneral(NA_SE_IT_SWORD_CHARGE - SFX_FLAG, pos, 4, &sChargeFreq[slot], &gSfxDefaultFreqAndVolScale,
                                &gSfxDefaultReverb);
     }
 }

@@ -28,7 +28,11 @@ static const s16 BUTTON_HIGHLIGHT_ALPHA = 128;
 
 static s16 sButtonFlashTimer = 0;
 static s16 sButtonFlashCount = 0;
-static s16 sJustCycledFrames = 0;
+static s16 sJustCycledFrames[4] = { 0 }; // by player
+
+static s16& GetJustCycledFrames(Player* player) {
+    return sJustCycledFrames[CLAMP(player->controllerPort, 1, 4) - 1];
+}
 
 static const PlayerItemAction sArrowCycleOrder[] = {
     PLAYER_IA_BOW,
@@ -77,9 +81,7 @@ static s32 GetBowItemForArrow(PlayerItemAction itemAction) {
     }
 }
 
-static bool CanCycleArrows() {
-    Player* player = GET_PLAYER(gPlayState);
-
+static bool CanCycleArrows(Player* player) {
     // don't allow cycling during minigames
     if (gSaveContext.minigameState == MINIGAME_STATUS_ACTIVE) {
         return false;
@@ -176,8 +178,24 @@ static void UpdateFlashEffect(PlayState* play) {
     }
 }
 
-static void UpdateEquippedBow(PlayState* play, s8 arrowType) {
+static bool IsBowItem(s32 item) {
+    return (item == ITEM_BOW) || ((item >= ITEM_BOW_ARROW_FIRE) && (item <= ITEM_BOW_ARROW_LIGHT));
+}
+
+static void UpdateEquippedBow(PlayState* play, Player* player, s8 arrowType) {
     s32 bowItem = GetBowItemForArrow((PlayerItemAction)arrowType);
+
+    // Everybody has their own items: leave the bows of the others alone.
+    if ((LocalMP_GetPlayerCount() > 1) &&
+        CVarGetInteger(CVAR_ENHANCEMENT("LocalMultiplayer.OriginalItemSystem"), 1)) {
+        for (s16 slot = 0; slot < 2; slot++) {
+            if (IsBowItem(Interface_GetQuickItemForPortAndSlot(player->controllerPort, slot))) {
+                Interface_SetQuickItemForPortAndSlot(play, player->controllerPort, slot, bowItem, SLOT_BOW);
+            }
+        }
+        return;
+    }
+
     bool dpadEnabled = CVarGetInteger(CVAR_ENHANCEMENT("DpadEquips"), 0);
     s32 maxButton = dpadEnabled ? 7 : 3;
 
@@ -215,48 +233,49 @@ static void CycleToNextArrow(PlayState* play, Player* player) {
     }
 
     Player_InitItemAction(play, player, (PlayerItemAction)nextArrow);
-    UpdateEquippedBow(play, nextArrow);
+    UpdateEquippedBow(play, player, nextArrow);
     Audio_PlaySoundGeneral(NA_SE_PL_CHANGE_ARMS, &gSfxDefaultPos, 4, &gSfxDefaultFreqAndVolScale,
                            &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
-    sJustCycledFrames = 2;
+    GetJustCycledFrames(player) = 2;
 }
 
-void ArrowCycleMain() {
-    if (gPlayState == nullptr || !CanCycleArrows()) {
+void ArrowCycleMain(Player* player) {
+    if (gPlayState == nullptr || !CanCycleArrows(player)) {
         return;
     }
 
-    if (sJustCycledFrames > 0) {
-        sJustCycledFrames--;
+    if (GetJustCycledFrames(player) > 0) {
+        GetJustCycledFrames(player)--;
     }
 
-    UpdateFlashEffect(gPlayState);
+    if (LocalMP_IsFirstPlayerUpdate(gPlayState)) {
+        UpdateFlashEffect(gPlayState);
+    }
 
-    Player* player = GET_PLAYER(gPlayState);
-    Input* input = &gPlayState->state.input[0];
+    Input* input = LocalMP_GetPlayerInput(gPlayState, player);
 
     if (IsAimingBow(player) && CHECK_BTN_ANY(input->press.button, BTN_R)) {
-        if (IsHoldingMagicBow(player) && gSaveContext.magicState != MAGIC_STATE_IDLE && player->heldActor == NULL) {
+        if (IsHoldingMagicBow(player) && Magic_GetStateForPlayer(player) != MAGIC_STATE_IDLE && player->heldActor == NULL) {
             Audio_PlaySoundGeneral(NA_SE_SY_ERROR, &gSfxDefaultPos, 4, &gSfxDefaultFreqAndVolScale,
                                    &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
             return;
         }
 
         // reset magic state to IDLE before cycling to prevent error sound
-        gSaveContext.magicState = MAGIC_STATE_IDLE;
+        Magic_SetStateForPlayer(player, MAGIC_STATE_IDLE);
 
         CycleToNextArrow(gPlayState, player);
     }
 }
 
 void RegisterArrowCycle() {
-    COND_ID_HOOK(OnActorUpdate, ACTOR_PLAYER, CVAR_ARROW_CYCLE_VALUE, [](void* actor) { ArrowCycleMain(); });
+    COND_ID_HOOK(OnActorUpdate, ACTOR_PLAYER, CVAR_ARROW_CYCLE_VALUE, [](void* actor) { ArrowCycleMain((Player*)actor); });
 
     // suppress shield input when R is held while aiming to allow arrow cycling
     COND_VB_SHOULD(VB_EXECUTE_PLAYER_ACTION_FUNC, CVAR_ARROW_CYCLE_VALUE, {
         Player* player = (Player*)va_arg(args, void*);
         Input* input = (Input*)va_arg(args, void*);
-        if ((IsAimingBow(player) || sJustCycledFrames > 0) && CHECK_BTN_ANY(input->cur.button, BTN_R)) {
+        if ((IsAimingBow(player) || GetJustCycledFrames(player) > 0) && CHECK_BTN_ANY(input->cur.button, BTN_R)) {
             input->cur.button &= ~BTN_R;
             input->press.button &= ~BTN_R;
         }
@@ -268,7 +287,7 @@ void RegisterArrowCycle() {
         int32_t magicArrowType = va_arg(args, int32_t);
         int32_t* arrowType = va_arg(args, int32_t*);
 
-        if (gSaveContext.magic < sMagicArrowCosts[magicArrowType]) {
+        if (Magic_GetAmountForPort(player->controllerPort) < sMagicArrowCosts[magicArrowType]) {
             *arrowType = ARROW_NORMAL;
         }
 
@@ -283,7 +302,8 @@ void RegisterArrowCycle() {
         }
 
         int32_t magicArrowType = arrow->actor.params - ARROW_FIRE;
-        Magic_RequestChange(gPlayState, sMagicArrowCosts[magicArrowType], MAGIC_CONSUME_NOW);
+        Magic_RequestChangeForPlayer(gPlayState, Player_GetOwnerForActor(gPlayState, &arrow->actor),
+                                     sMagicArrowCosts[magicArrowType], MAGIC_CONSUME_NOW);
     });
 }
 

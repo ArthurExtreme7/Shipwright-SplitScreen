@@ -109,7 +109,11 @@ static void RollRandomTrap(uint64_t seed) {
 }
 
 static void OnPlayerUpdate() {
-    Player* player = GET_PLAYER(gPlayState);
+    // Once per frame, not once per player.
+    if (!LocalMP_IsFirstPlayerUpdate(gPlayState)) {
+        return;
+    }
+
     if (statusTimer == 0) {
         GameInteractor::State::MovementSpeedMultiplier = 1.0f;
     }

@@ -44,7 +44,13 @@ const ActorInit Mir_Ray_InitVars = {
     NULL,
 };
 
-static u8 D_80B8E670 = 0;
+// Each player's shield reflects one beam at a time: the first one that hits it. Decided anew every update, and the same
+// in every viewport that draws it.
+static MirRay* sReflectedBeams[4];
+
+static ColliderQuad* MirRay_GetShieldRay(MirRay* this, s32 index) {
+    return (index == 0) ? &this->shieldRay : &this->extraShieldRays[index - 1];
+}
 
 static ColliderQuadInit sQuadInit = {
     {
@@ -128,15 +134,28 @@ void MirRay_SetupCollider(MirRay* this) {
 
 // Set up a light point between source point and reflection point. Reflection point is the pool point (for windows) or
 // at the player position (for mirrors)
+static Player* MirRay_FindPlayerInBeam(MirRay* this, PlayState* play) {
+    s32 port;
+
+    for (port = 1; port <= 4; port++) {
+        Player* player = LocalMP_FindPlayerByPort(play, port);
+
+        if ((player != NULL) && MirRay_CheckInFrustum(&this->sourcePt, &this->poolPt, player->actor.world.pos.x,
+                                                      player->actor.world.pos.y + 30.0f, player->actor.world.pos.z,
+                                                      this->sourceEndRad, this->poolEndRad)) {
+            return player;
+        }
+    }
+    return NULL;
+}
+
 void MirRay_MakeShieldLight(MirRay* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = MirRay_FindPlayerInBeam(this, play);
     MirRayDataEntry* dataEntry = &sMirRayData[this->actor.params];
     Vec3f reflectionPt;
     Vec3s lightPt;
 
-    if (MirRay_CheckInFrustum(&this->sourcePt, &this->poolPt, player->actor.world.pos.x,
-                              player->actor.world.pos.y + 30.0f, player->actor.world.pos.z, this->sourceEndRad,
-                              this->poolEndRad)) {
+    if (player != NULL) {
 
         if (dataEntry->params & 8) { // Light beams from mirrors
             Math_Vec3f_Diff(&player->actor.world.pos, &this->sourcePt, &reflectionPt);
@@ -161,7 +180,7 @@ void MirRay_MakeShieldLight(MirRay* this, PlayState* play) {
 }
 
 void MirRay_Init(Actor* thisx, PlayState* play) {
-    s32 pad;
+    s32 i;
     MirRay* this = (MirRay*)thisx;
     MirRayDataEntry* dataEntry = &sMirRayData[this->actor.params];
 
@@ -217,8 +236,11 @@ void MirRay_Init(Actor* thisx, PlayState* play) {
         }
     }
 
-    Collider_InitQuad(play, &this->shieldRay);
-    Collider_SetQuad(play, &this->shieldRay, &this->actor, &sQuadInit);
+    for (i = 0; i < ARRAY_COUNT(this->playerReflectIntensity); i++) {
+        Collider_InitQuad(play, MirRay_GetShieldRay(this, i));
+        Collider_SetQuad(play, MirRay_GetShieldRay(this, i), &this->actor, &sQuadInit);
+        this->playerReflectIntensity[i] = 0.0f;
+    }
 
     // Spirit Temple top room mirrors
     if ((this->actor.params == 5) || (this->actor.params == 7) || (this->actor.params == 8)) {
@@ -228,6 +250,7 @@ void MirRay_Init(Actor* thisx, PlayState* play) {
 
 void MirRay_Destroy(Actor* thisx, PlayState* play) {
     MirRay* this = (MirRay*)thisx;
+    s32 i;
 
     LightContext_RemoveLight(play, &play->lightCtx, this->lightNode);
 
@@ -235,15 +258,21 @@ void MirRay_Destroy(Actor* thisx, PlayState* play) {
         Collider_DestroyJntSph(play, &this->colliderSph);
     }
 
-    Collider_DestroyQuad(play, &this->shieldRay);
+    for (i = 0; i < ARRAY_COUNT(this->playerReflectIntensity); i++) {
+        Collider_DestroyQuad(play, MirRay_GetShieldRay(this, i));
+        if (sReflectedBeams[i] == this) {
+            sReflectedBeams[i] = NULL;
+        }
+    }
 }
 
 void MirRay_Update(Actor* thisx, PlayState* play) {
-    s32 pad;
+    s32 i;
     MirRay* this = (MirRay*)thisx;
-    Player* player = GET_PLAYER(play);
 
-    D_80B8E670 = 0;
+    for (i = 0; i < ARRAY_COUNT(sReflectedBeams); i++) {
+        sReflectedBeams[i] = NULL;
+    }
 
     if (!this->unLit) {
         if (sMirRayData[this->actor.params].params & 2) {
@@ -252,24 +281,25 @@ void MirRay_Update(Actor* thisx, PlayState* play) {
             }
             CollisionCheck_SetAT(play, &play->colChkCtx, &this->colliderSph.base);
         }
-        if (this->reflectIntensity > 0.0f) {
-            CollisionCheck_SetAT(play, &play->colChkCtx, &this->shieldRay.base);
-        }
         MirRay_MakeShieldLight(this, play);
 
-        if (this->reflectIntensity > 0.0f) {
-            func_8002F8F0(&player->actor, NA_SE_IT_SHIELD_BEAM - SFX_FLAG);
+        for (i = 0; i < ARRAY_COUNT(this->playerReflectIntensity); i++) {
+            Player* player = LocalMP_FindPlayerByPort(play, i + 1);
+
+            if ((player != NULL) && (this->playerReflectIntensity[i] > 0.0f)) {
+                CollisionCheck_SetAT(play, &play->colChkCtx, &MirRay_GetShieldRay(this, i)->base);
+                func_8002F8F0(&player->actor, NA_SE_IT_SHIELD_BEAM - SFX_FLAG);
+            }
         }
     }
 }
 
-void MirRay_SetIntensity(MirRay* this, PlayState* play) {
+void MirRay_SetIntensity(MirRay* this, Player* player) {
     f32 sp4C[3];
     f32 temp_f0;
     f32 temp_f0_2;
     f32 temp_f2_2;
     s32 pad;
-    Player* player = GET_PLAYER(play);
     MtxF* shieldMtx = &player->shieldMf;
 
     this->reflectIntensity = 0.0f;
@@ -307,8 +337,7 @@ void MirRay_SetIntensity(MirRay* this, PlayState* play) {
 
 // Draws six images, one for each corner of the shield, by finding the intersection of a line segment from the corner
 // perpendicular to the shield with the nearest collision (if any).
-void MirRay_SetupReflectionPolys(MirRay* this, PlayState* play, MirRayShieldReflection* reflection) {
-    Player* player = GET_PLAYER(play);
+void MirRay_SetupReflectionPolys(MirRay* this, PlayState* play, Player* player, MirRayShieldReflection* reflection) {
     MtxF* shieldMtx;
     s32 i;
     Vec3f posA;
@@ -364,8 +393,7 @@ void MirRay_RemoveSimilarReflections(MirRayShieldReflection* reflection) {
 }
 
 // Creates the reflected beam's collider (to interact with objects) and places and orients the shield images
-void MirRay_ReflectedBeam(MirRay* this, PlayState* play, MirRayShieldReflection* reflection) {
-    Player* player = GET_PLAYER(play);
+void MirRay_ReflectedBeam(MirRay* this, Player* player, ColliderQuad* shieldRay, MirRayShieldReflection* reflection) {
     s32 i;
     f32 temp_f0;
     Vec3f vecB;
@@ -403,7 +431,7 @@ void MirRay_ReflectedBeam(MirRay* this, PlayState* play, MirRayShieldReflection*
     vecC.y = vecD.y + (shieldMtx->yx * 300.0f);
     vecC.z = vecD.z + (shieldMtx->zx * 300.0f);
 
-    Collider_SetQuadVertices(&this->shieldRay, &vecA, &vecB, &vecC, &vecD);
+    Collider_SetQuadVertices(shieldRay, &vecA, &vecB, &vecC, &vecD);
 
     for (i = 0; i < 6; i++) {
         currentReflection = &reflection[i];
@@ -476,17 +504,16 @@ void MirRay_ReflectedBeam(MirRay* this, PlayState* play, MirRayShieldReflection*
     }
 }
 
-void MirRay_Draw(Actor* thisx, PlayState* play) {
-    MirRay* this = (MirRay*)thisx;
-    Player* player = GET_PLAYER(play);
+static void MirRay_DrawPlayerReflection(MirRay* this, PlayState* play, Player* player, s32 index) {
     s32 i;
     MirRayShieldReflection reflection[6];
     s32 temp;
 
     this->reflectIntensity = 0.0f;
-    if ((D_80B8E670 == 0) && !this->unLit && Player_HasMirrorShieldSetToDraw(play)) {
+    if (((sReflectedBeams[index] == NULL) || (sReflectedBeams[index] == this)) && !this->unLit &&
+        Player_HasMirrorShieldSetToDraw(player)) {
         Matrix_Mult(&player->shieldMf, MTXMODE_NEW);
-        MirRay_SetIntensity(this, play);
+        MirRay_SetIntensity(this, player);
         if (!(this->reflectIntensity <= 0.0f)) {
             OPEN_DISPS(play->state.gfxCtx);
 
@@ -495,9 +522,9 @@ void MirRay_Draw(Actor* thisx, PlayState* play) {
             gSPMatrix(POLY_XLU_DISP++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
             gDPSetPrimColor(POLY_XLU_DISP++, 0, 0, 255, 255, 150, (s16)(temp = this->reflectIntensity * 100.0f));
             gSPDisplayList(POLY_XLU_DISP++, gShieldBeamGlowDL);
-            MirRay_SetupReflectionPolys(this, play, reflection);
+            MirRay_SetupReflectionPolys(this, play, player, reflection);
             MirRay_RemoveSimilarReflections(reflection);
-            MirRay_ReflectedBeam(this, play, reflection);
+            MirRay_ReflectedBeam(this, player, MirRay_GetShieldRay(this, index), reflection);
 
             if (reflection[0].reflectionPoly == NULL) {
                 reflection[0].opacity = 0;
@@ -511,7 +538,7 @@ void MirRay_Draw(Actor* thisx, PlayState* play) {
             }
             for (i = 0; i < 6; i++) {
                 if (reflection[i].reflectionPoly != NULL) {
-                    FrameInterpolation_RecordOpenChild(&reflection[i], i);
+                    FrameInterpolation_RecordOpenChild(this, (index * 6) + i);
                     Matrix_Translate(reflection[i].pos.x, reflection[i].pos.y, reflection[i].pos.z, MTXMODE_NEW);
                     Matrix_Scale(0.01f, 0.01f, 0.01f, MTXMODE_APPLY);
                     Matrix_Mult(&reflection[i].mtx, MTXMODE_APPLY);
@@ -524,10 +551,25 @@ void MirRay_Draw(Actor* thisx, PlayState* play) {
                 }
             }
 
-            D_80B8E670 = 1;
+            sReflectedBeams[index] = this;
 
             CLOSE_DISPS(play->state.gfxCtx);
         }
+    }
+}
+
+void MirRay_Draw(Actor* thisx, PlayState* play) {
+    MirRay* this = (MirRay*)thisx;
+    s32 i;
+
+    for (i = 0; i < ARRAY_COUNT(this->playerReflectIntensity); i++) {
+        Player* player = LocalMP_FindPlayerByPort(play, i + 1);
+
+        this->reflectIntensity = 0.0f;
+        if (player != NULL) {
+            MirRay_DrawPlayerReflection(this, play, player, i);
+        }
+        this->playerReflectIntensity[i] = this->reflectIntensity;
     }
 }
 

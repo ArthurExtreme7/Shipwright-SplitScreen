@@ -1630,10 +1630,44 @@ s16 EnItem00_ConvertBombDropToBombchu(s16 dropId) {
 // #endregion
 
 /**
+ * The health of whoever needs hearts the most. Somebody knocked out can't pick anything up, and a player hidden by the
+ * solo debug mode isn't played by anybody, so neither of them counts.
+ */
+static s16 EnItem00_GetLowestPlayerHealth(PlayState* play) {
+    s16 health[] = { gSaveContext.health, gSaveContext.health2, gSaveContext.health3, gSaveContext.health4 };
+    s16 lowest = 0;
+    s32 port;
+
+    for (port = 1; port <= ARRAY_COUNT(health); port++) {
+        if ((health[port - 1] > 0) && ((lowest == 0) || (health[port - 1] < lowest)) &&
+            !LocalMP_IsHudPortHidden(port) && (LocalMP_FindPlayerByPort(play, port) != NULL)) {
+            lowest = health[port - 1];
+        }
+    }
+    return (lowest > 0) ? lowest : gSaveContext.health;
+}
+
+/** The port of whoever has the least magic left, or 0 if nobody has a magic meter. Skips the same players as above. */
+static s32 EnItem00_GetLowestMagicPort(PlayState* play) {
+    s16 health[] = { gSaveContext.health, gSaveContext.health2, gSaveContext.health3, gSaveContext.health4 };
+    s32 lowestPort = 0;
+    s32 port;
+
+    for (port = 1; port <= ARRAY_COUNT(health); port++) {
+        if ((health[port - 1] > 0) && (Magic_GetLevelForPort(port) != 0) && !LocalMP_IsHudPortHidden(port) &&
+            (LocalMP_FindPlayerByPort(play, port) != NULL) &&
+            ((lowestPort == 0) || (Magic_GetAmountForPort(port) < Magic_GetAmountForPort(lowestPort)))) {
+            lowestPort = port;
+        }
+    }
+    return lowestPort;
+}
+
+/**
  * Converts a given drop type ID based on link's current age, health and owned items.
  * Returns a new drop type ID or -1 to cancel the drop.
  */
-s16 func_8001F404(s16 dropId) {
+s16 func_8001F404(PlayState* play, s16 dropId) {
     if (LINK_IS_ADULT) {
         if (dropId == ITEM00_SEEDS) {
             dropId = ITEM00_ARROWS_SMALL;
@@ -1665,7 +1699,7 @@ s16 func_8001F404(s16 dropId) {
     }
     // clang-format on
 
-    if (dropId == ITEM00_HEART && gSaveContext.healthCapacity == gSaveContext.health) {
+    if (dropId == ITEM00_HEART && EnItem00_GetLowestPlayerHealth(play) >= gSaveContext.healthCapacity) {
         return ITEM00_RUPEE_GREEN;
     }
 
@@ -1695,7 +1729,7 @@ EnItem00* Item_DropCollectible(PlayState* play, Vec3f* spawnPos, s16 params) {
                                           40);
     } else {
         if (!param8000) {
-            params = func_8001F404(params & 0x00FF);
+            params = func_8001F404(play, params & 0x00FF);
         }
 
         if (params != -1) {
@@ -1741,7 +1775,7 @@ EnItem00* Item_DropCollectible2(PlayState* play, Vec3f* spawnPos, s16 params) {
         EffectSsDeadSound_SpawnStationary(play, spawnPos, NA_SE_EV_BUTTERFRY_TO_FAIRY, true, DEADSOUND_REPEAT_MODE_OFF,
                                           40);
     } else {
-        params = func_8001F404(params & 0x00FF);
+        params = func_8001F404(play, params & 0x00FF);
         if (params != -1) {
             spawnedActor = (EnItem00*)Actor_Spawn(&play->actorCtx, play, ACTOR_EN_ITEM00, spawnPos->x, spawnPos->y,
                                                   spawnPos->z, 0, 0, 0, params | param8000 | param3F00);
@@ -1808,27 +1842,31 @@ void Item_DropCollectibleRandom(PlayState* play, Actor* fromActor, Vec3f* spawnP
     }
 
     if (dropId == ITEM00_FLEXIBLE) {
-        if (gSaveContext.health <= FULL_HEART_HEALTH) { // 1 heart or less
+        s16 lowestHealth = EnItem00_GetLowestPlayerHealth(play);
+        s32 magicPort = EnItem00_GetLowestMagicPort(play);
+
+        if (lowestHealth <= FULL_HEART_HEALTH) { // 1 heart or less
             Actor_Spawn(&play->actorCtx, play, ACTOR_EN_ELF, spawnPos->x, spawnPos->y + 40.0f, spawnPos->z, 0, 0, 0,
                         FAIRY_HEAL_TIMED);
             EffectSsDeadSound_SpawnStationary(play, spawnPos, NA_SE_EV_BUTTERFRY_TO_FAIRY, true,
                                               DEADSOUND_REPEAT_MODE_OFF, 40);
             return;
-        } else if (gSaveContext.health <= 0x30 &&
+        } else if (lowestHealth <= 0x30 &&
                    !CVarGetInteger(CVAR_ENHANCEMENT("NoHeartDrops"), 0)) { // 3 hearts or less
             params = 0xB * 0x10;
             dropTableIndex = 0x0;
             dropId = ITEM00_HEART;
-        } else if (gSaveContext.health <= 0x50 &&
+        } else if (lowestHealth <= 0x50 &&
                    !CVarGetInteger(CVAR_ENHANCEMENT("NoHeartDrops"), 0)) { // 5 hearts or less
             params = 0xA * 0x10;
             dropTableIndex = 0x0;
             dropId = ITEM00_HEART;
-        } else if ((gSaveContext.magicLevel != 0) && (gSaveContext.magic == 0)) { // Empty magic meter
+        } else if ((magicPort != 0) && (Magic_GetAmountForPort(magicPort) == 0)) { // Empty magic meter
             params = 0xA * 0x10;
             dropTableIndex = 0x0;
             dropId = ITEM00_MAGIC_LARGE;
-        } else if ((gSaveContext.magicLevel != 0) && (gSaveContext.magic <= (gSaveContext.magicLevel >> 1))) {
+        } else if ((magicPort != 0) &&
+                   (Magic_GetAmountForPort(magicPort) <= (Magic_GetLevelForPort(magicPort) >> 1))) {
             params = 0xA * 0x10;
             dropTableIndex = 0x0;
             dropId = ITEM00_MAGIC_SMALL;
@@ -1857,7 +1895,7 @@ void Item_DropCollectibleRandom(PlayState* play, Actor* fromActor, Vec3f* spawnP
         dropQuantity = sDropQuantities[params + dropTableIndex];
         while (dropQuantity > 0) {
             if (!param8000) {
-                dropId = func_8001F404(dropId);
+                dropId = func_8001F404(play, dropId);
                 if (dropId != 0xFF) {
                     spawnedActor = (EnItem00*)Actor_Spawn(&play->actorCtx, play, ACTOR_EN_ITEM00, spawnPos->x,
                                                           spawnPos->y, spawnPos->z, 0, 0, 0, dropId);

@@ -100,7 +100,8 @@ void EnBx_Init(Actor* thisx, PlayState* play) {
     thisx->colChkInfo.mass = MASS_IMMOVABLE;
     this->unk_14C = 0;
     thisx->uncullZoneDownward = 2000.0f;
-    if (Flags_GetSwitch(play, (thisx->params >> 8) & 0xFF)) {
+    this->switchFlag = (thisx->params >> 8) & 0xFF;
+    if (Flags_GetSwitch(play, this->switchFlag)) {
         Actor_Kill(&this->actor);
     }
     thisx->params &= 0xFF;
@@ -136,6 +137,12 @@ void EnBx_Update(Actor* thisx, PlayState* play) {
     s32 i;
     s16 tmp32;
     s32 tmp33;
+
+    // Rooms can stay loaded in local multiplayer, so the parasite may die while this tentacle still exists.
+    if (OTRRoom_AreaPersistenceEnabled() && Flags_GetSwitch(play, this->switchFlag)) {
+        Actor_Kill(&this->actor);
+        return;
+    }
 
     if ((thisx->xzDistToPlayer <= 70.0f) || (this->collider.base.atFlags & AT_HIT) ||
         (this->collider.base.acFlags & AC_HIT) || (this->colliderQuad.base.atFlags & AT_HIT)) {

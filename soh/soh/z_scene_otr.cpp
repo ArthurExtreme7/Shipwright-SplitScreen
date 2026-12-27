@@ -53,6 +53,7 @@ typedef struct {
     s32 roomNum;
     Room roomData;
     std::vector<s16> objectIds;
+    std::vector<ActorEntry> rutoEntries;
     s32 disableWarpSongs;
 } OTRRetainedRoomEntry;
 
@@ -60,30 +61,25 @@ std::array<OTRRetainedRoomEntry, LOCAL_MP_MAX_RETAINED_ROOMS> sRetainedRooms;
 s32 sRetainedRoomCount = 0;
 s32 sPendingObjectListRoomNum = -1;
 std::vector<s16> sPendingObjectList;
+s32 sPendingRutoRoomNum = -1;
+std::vector<ActorEntry> sPendingRutoEntries;
 s32 sPendingRoomStateRoomNum = -1;
 s32 sPendingDisableWarpSongs = 0;
 
 s32 OTRRoom_GetConfiguredPlayerCountInternal() {
-    s32 playerCount;
-
-    if (CVarGetInteger(LOCAL_MP_DISABLED_CVAR, 0)) {
-        return 1;
-    }
-
-    playerCount = CVarGetInteger(LOCAL_MP_PLAYER_COUNT_CVAR, 2);
-    if (playerCount < 1) {
-        return 1;
-    }
-    if (playerCount > 4) {
-        return 4;
-    }
-
-    return playerCount;
+    return LocalMP_GetPlayerCount();
 }
 
 bool OTRRoom_AreaPersistenceEnabledInternal() {
     return (OTRRoom_GetConfiguredPlayerCountInternal() > 1) &&
-           CVarGetInteger(LOCAL_MP_SECONDARY_AREA_LOAD_CVAR, 0);
+           LocalMP_CanEveryoneLoadAreas();
+}
+
+// Child Ruto waiting for the player in Jabu-Jabu's Belly, as opposed to her cutscene versions.
+bool OTRRoom_IsWaitingRutoInternal(const ActorEntry& entry) {
+    s32 type = entry.params & 0xFF;
+
+    return (entry.id == ACTOR_EN_RU1) && ((type == 2) || (type == 3) || (type == 6));
 }
 
 s16 OTRRoom_NormalizeObjectId(s16 objectId) {
@@ -228,12 +224,15 @@ void OTRRoom_RemoveRetainedRoomAtInternal(s32 retainedRoomIndex) {
         sRetainedRooms[sRetainedRoomCount].roomData = {};
         sRetainedRooms[sRetainedRoomCount].roomData.num = -1;
         sRetainedRooms[sRetainedRoomCount].objectIds.clear();
+        sRetainedRooms[sRetainedRoomCount].rutoEntries.clear();
         sRetainedRooms[sRetainedRoomCount].disableWarpSongs = 0;
     }
 }
 
 void OTRRoom_ClearRetainedStateInternal() {
     sRetainedRoomCount = 0;
+    sPendingRutoRoomNum = -1;
+    sPendingRutoEntries.clear();
     sPendingObjectListRoomNum = -1;
     sPendingObjectList.clear();
     sPendingRoomStateRoomNum = -1;
@@ -244,6 +243,7 @@ void OTRRoom_ClearRetainedStateInternal() {
         retainedRoom.roomData = {};
         retainedRoom.roomData.num = -1;
         retainedRoom.objectIds.clear();
+        retainedRoom.rutoEntries.clear();
         retainedRoom.disableWarpSongs = 0;
     }
 }
@@ -323,6 +323,7 @@ void OTRRoom_StoreCurrentRoomDataInternal(PlayState* play) {
         retainedRoomIndex = sRetainedRoomCount++;
         sRetainedRooms[retainedRoomIndex].roomNum = roomNum;
         sRetainedRooms[retainedRoomIndex].objectIds.clear();
+        sRetainedRooms[retainedRoomIndex].rutoEntries.clear();
         sRetainedRooms[retainedRoomIndex].disableWarpSongs = 0;
     } else {
         OTRRoom_MoveRetainedRoomToBackInternal(retainedRoomIndex);
@@ -335,6 +336,9 @@ void OTRRoom_StoreCurrentRoomDataInternal(PlayState* play) {
 
     if (sPendingObjectListRoomNum == roomNum) {
         sRetainedRooms[retainedRoomIndex].objectIds = sPendingObjectList;
+    }
+    if (sPendingRutoRoomNum == roomNum) {
+        sRetainedRooms[retainedRoomIndex].rutoEntries = sPendingRutoEntries;
     }
     if (sPendingRoomStateRoomNum == roomNum) {
         sRetainedRooms[retainedRoomIndex].disableWarpSongs = sPendingDisableWarpSongs;
@@ -402,6 +406,38 @@ extern "C" s32 OTRRoom_ShouldKeepRoomObjectsLoaded(PlayState* play, s32 roomNum)
     return OTRRoom_ShouldKeepRoomObjectsLoadedInternal(play, roomNum) ? 1 : 0;
 }
 
+// Ruto goes back to where she waits when she is left behind, which normally happens because the room is loaded
+// again. Retained rooms are not, so she has to be put back separately. She removes herself if she should not be there.
+extern "C" void OTRRoom_RestoreRuto(PlayState* play) {
+    if (!OTRRoom_AreaPersistenceEnabledInternal() || (play->roomCtx.status != 0) ||
+        ((play->gameplayFrames % 20) != 0)) {
+        return;
+    }
+
+    for (Actor* actor = play->actorCtx.actorLists[ACTORCAT_NPC].head; actor != NULL; actor = actor->next) {
+        if ((actor->id == ACTOR_EN_RU1) && (actor->update != NULL)) {
+            return;
+        }
+    }
+
+    for (s32 i = 0; i < sRetainedRoomCount; i++) {
+        s32 roomNum = sRetainedRooms[i].roomNum;
+
+        if (sRetainedRooms[i].rutoEntries.empty() || !OTRRoom_IsRoomOccupiedByAnyPlayerInternal(play, roomNum) ||
+            !OTRRoom_AreObjectsLoadedForRoomInternal(play, sRetainedRooms[i].objectIds)) {
+            continue;
+        }
+
+        // Actors are spawned into the current room.
+        s8 curRoomNum = play->roomCtx.curRoom.num;
+        play->roomCtx.curRoom.num = roomNum;
+        for (ActorEntry& entry : sRetainedRooms[i].rutoEntries) {
+            Actor_SpawnEntry(&play->actorCtx, &entry, play);
+        }
+        play->roomCtx.curRoom.num = curRoomNum;
+    }
+}
+
 extern "C" s32 OTRRoom_GetRetainedRoomCount(void) {
     if (!OTRRoom_AreaPersistenceEnabledInternal()) {
         return 0;
@@ -438,6 +474,14 @@ bool Scene_CommandActorList(PlayState* play, SOH::ISceneCommand* cmd) {
 
     play->numSetupActors = cmdActor->numActors;
     play->setupActorList = (ActorEntry*)cmdActor->GetRawPointer();
+
+    sPendingRutoRoomNum = play->roomCtx.curRoom.num;
+    sPendingRutoEntries.clear();
+    for (s32 i = 0; i < cmdActor->numActors; i++) {
+        if (OTRRoom_IsWaitingRutoInternal(play->setupActorList[i])) {
+            sPendingRutoEntries.push_back(play->setupActorList[i]);
+        }
+    }
 
     return false;
 }

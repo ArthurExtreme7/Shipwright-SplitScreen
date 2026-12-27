@@ -1295,9 +1295,9 @@ void BossFd_CollisionCheck(BossFd* this, PlayState* play) {
     if (headCollider->info.bumperFlags & BUMP_HIT) {
         headCollider->info.bumperFlags &= ~BUMP_HIT;
         hurtbox = headCollider->info.acHitInfo;
-        this->actor.colChkInfo.health -= 2;
+        this->actor.colChkInfo.health -= Actor_ScaleDamage(&this->actor, 2);
         if (hurtbox->toucher.dmgFlags & 0x1000) {
-            this->actor.colChkInfo.health -= 2;
+            this->actor.colChkInfo.health -= Actor_ScaleDamage(&this->actor, 2);
         }
         if ((s8)this->actor.colChkInfo.health <= 2) {
             this->actor.colChkInfo.health = 2;

@@ -191,6 +191,7 @@ void EnSyatekiMan_Start(EnSyatekiMan* this, PlayState* play) {
 }
 
 void EnSyatekiMan_SetupIdle(EnSyatekiMan* this, PlayState* play) {
+    LocalMP_EndMinigame();
     if (this->gameResult == SYATEKI_RESULT_REFUSE) {
         this->textIdx = SYATEKI_TEXT_REFUSE;
     }
@@ -222,6 +223,7 @@ void EnSyatekiMan_Talk(EnSyatekiMan* this, PlayState* play) {
                 case 0:
                     if (gSaveContext.rupees >= 20) {
                         Rupees_ChangeBy(-20);
+                        LocalMP_SetMinigamePlayer(GET_PLAYER(play));
                         this->textIdx = SYATEKI_TEXT_START_GAME;
                         nextState = 1;
                     } else {

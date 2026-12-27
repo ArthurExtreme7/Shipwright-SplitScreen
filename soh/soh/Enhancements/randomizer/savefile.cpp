@@ -160,6 +160,7 @@ void SetStartingItems() {
         gSaveContext.healthCapacity = (Randomizer_GetSettingValue(RSK_STARTING_HEARTS) + 1) * 16;
         gSaveContext.health = gSaveContext.healthCapacity;
     }
+    gSaveContext.health2 = gSaveContext.health3 = gSaveContext.health4 = gSaveContext.healthCapacity;
 
     if (Randomizer_GetSettingValue(RSK_STARTING_OCARINA)) {
         INV_CONTENT(ITEM_OCARINA_FAIRY) = Randomizer_GetSettingValue(RSK_STARTING_OCARINA) == RO_STARTING_OCARINA_FAIRY

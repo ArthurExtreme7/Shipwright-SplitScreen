@@ -1959,7 +1959,7 @@ void func_80902524(BossGanon2* this, PlayState* play) {
                     this->unk_342 = 5;
                     Audio_PlayActorSound2(&this->actor, NA_SE_EN_MGANON_DAMAGE);
                     Audio_StopSfxById(NA_SE_EN_MGANON_UNARI);
-                    this->actor.colChkInfo.health -= 2;
+                    this->actor.colChkInfo.health -= Actor_ScaleDamage(&this->actor, 2);
                     temp_v0_4 = this->actor.colChkInfo.health;
                     if (temp_v0_4 < 0x15 && this->unk_334 == 0) {
                         func_80900818(this, play);
@@ -1993,7 +1993,7 @@ void func_80902524(BossGanon2* this, PlayState* play) {
                     phi_v1_2 = 2;
                 }
             }
-            this->actor.colChkInfo.health -= phi_v1_2;
+            this->actor.colChkInfo.health -= Actor_ScaleDamage(&this->actor, phi_v1_2);
             temp_v0_4 = this->actor.colChkInfo.health;
             if ((temp_v0_4 < 0x15) && (this->unk_334 == 0)) {
                 func_80900818(this, play);

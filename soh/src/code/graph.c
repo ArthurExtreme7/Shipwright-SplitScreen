@@ -1,4 +1,5 @@
 #include "global.h"
+#include "soh/Enhancements/debugger/LocalMPTestDriver.h"
 #include "vt.h"
 #include "regs.h"
 
@@ -484,6 +485,7 @@ static void RunFrame() {
 
             Graph_StartFrame();
 
+            LocalMPTest_OnFrame(gGameState);
             PadMgr_ThreadEntry(&gPadMgr);
 
             Graph_Update(&runFrameContext.gfxCtx, gGameState);

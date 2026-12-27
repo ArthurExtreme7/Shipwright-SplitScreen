@@ -2542,6 +2542,7 @@ void func_80B59828(EnZl3* this, PlayState* play) {
         func_80B53468();
         gSaveContext.healthAccumulator = 320;
         Magic_Fill(play);
+        LocalMP_RestoreOtherPlayers(play, true);
         if (Flags_GetSwitch(play, 0x20)) {
             Flags_UnsetSwitch(play, 0x20);
             Actor_Spawn(&play->actorCtx, play, ACTOR_BG_ZG, -144.0f, 3544.0f, -43.0f, 0, 0x2000, 0, 0x2000);
@@ -2591,6 +2592,7 @@ void func_80B59AD0(EnZl3* this, PlayState* play) {
     func_80B56F10(this, play);
     gSaveContext.healthAccumulator = 320;
     Magic_Fill(play);
+    LocalMP_RestoreOtherPlayers(play, true);
     this->action = 27;
     this->drawConfig = 1;
 }

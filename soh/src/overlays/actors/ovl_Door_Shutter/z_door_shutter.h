@@ -56,6 +56,7 @@ typedef struct DoorShutter {
     /* 0x016F */ s8 unk_16F;
     /* 0x0170 */ f32 unk_170;
     /* 0x0174 */ DoorShutterActionFunc actionFunc;
+    /*        */ s32 openerPort; // local multiplayer: controller port of the player who goes through
 } DoorShutter; // size = 0x0178
 
 #endif

@@ -260,6 +260,9 @@ void ArmsHook_Shoot(ArmsHook* this, PlayState* play) {
         sp60.y = this->unk_1F4.y - (this->unk_1E8.y - this->unk_1F4.y);
         sp60.z = this->unk_1F4.z - (this->unk_1E8.z - this->unk_1F4.z);
         u16 buttonsToCheck = BTN_A | BTN_B | BTN_R | BTN_CUP | BTN_CLEFT | BTN_CRIGHT | BTN_CDOWN;
+        if (LocalMP_GetPlayerCount() > 1) {
+            buttonsToCheck |= BTN_L; // The item button in local multiplayer
+        }
         if (CVarGetInteger(CVAR_ENHANCEMENT("DpadEquips"), 0) != 0) {
             buttonsToCheck |= BTN_DUP | BTN_DDOWN | BTN_DLEFT | BTN_DRIGHT;
         }
@@ -287,7 +290,7 @@ void ArmsHook_Shoot(ArmsHook* this, PlayState* play) {
                 Audio_PlaySoundGeneral(NA_SE_IT_HOOKSHOT_REFLECT, &this->actor.projectedPos, 4,
                                        &gSfxDefaultFreqAndVolScale, &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
             }
-        } else if (CHECK_BTN_ANY(play->state.input[0].press.button, (buttonsToCheck))) {
+        } else if (CHECK_BTN_ANY(LocalMP_GetPlayerInput(play, player)->press.button, (buttonsToCheck))) {
             this->timer = 0;
         }
     }

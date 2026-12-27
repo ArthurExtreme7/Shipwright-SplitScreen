@@ -1697,6 +1697,12 @@ f32 BgCheck_RaycastFloorImpl(PlayState* play, CollisionContext* colCtx, u16 xpFl
     yIntersect = BGCHECK_Y_MIN;
     checkPos = *pos;
 
+    // Stepping down from a nonsensical height (or one that is not a number) would never end.
+    if (!(fabsf(pos->x) < BGCHECK_XYZ_ABSMAX) || !(fabsf(pos->y) < BGCHECK_XYZ_ABSMAX) ||
+        !(fabsf(pos->z) < BGCHECK_XYZ_ABSMAX)) {
+        return BGCHECK_Y_MIN;
+    }
+
     while (true) {
         if (checkPos.y < colCtx->minBounds.y) {
             break;
@@ -3872,20 +3878,35 @@ u32 SurfaceType_GetCamDataIndex(CollisionContext* colCtx, CollisionPoly* poly, s
 }
 
 /**
+ * SoH: Bounds-checked CamData lookup. Returns NULL if the header has no camera data or camId is out of range.
+ * Guards against stale/invalid camera data indices (e.g. split-screen cameras carrying an index across scenes).
+ */
+static CamData* BgCheck_GetCamDataEntry(CollisionHeader* colHeader, s32 camId) {
+    CamData* camData;
+
+    if (colHeader == NULL) {
+        return NULL;
+    }
+    camData = colHeader->cameraDataList;
+    if (camData == NULL || camData == PHYSICAL_TO_VIRTUAL(gSegments[0])) {
+        return NULL;
+    }
+    if (camId < 0 || (size_t)camId >= colHeader->cameraDataListLen) {
+        return NULL;
+    }
+    return &camData[camId];
+}
+
+/**
  * CamData return cameraSType
  */
 u16 func_80041A4C(CollisionContext* colCtx, u32 camId, s32 bgId) {
-    u16 result;
-    CollisionHeader* colHeader;
-    CamData* camData;
+    CamData* camData = BgCheck_GetCamDataEntry(BgCheck_GetCollisionHeader(colCtx, bgId), (s32)camId);
 
-    colHeader = BgCheck_GetCollisionHeader(colCtx, bgId);
-    if (colHeader == NULL) {
+    if (camData == NULL) {
         return 0;
     }
-    camData = colHeader->cameraDataList;
-    result = camData[camId].cameraSType;
-    return result;
+    return camData->cameraSType;
 }
 
 /**
@@ -3914,18 +3935,12 @@ u16 SurfaceType_GetCameraSType(CollisionContext* colCtx, CollisionPoly* poly, s3
  * CamData Get number of cameras
  */
 u16 func_80041B24(CollisionContext* colCtx, u32 camId, s32 bgId) {
-    CollisionHeader* colHeader = BgCheck_GetCollisionHeader(colCtx, bgId);
-    CamData* camData;
+    CamData* camData = BgCheck_GetCamDataEntry(BgCheck_GetCollisionHeader(colCtx, bgId), (s32)camId);
 
-    if (colHeader == NULL) {
+    if (camData == NULL) {
         return 0;
     }
-
-    camData = colHeader->cameraDataList;
-    if (camData == PHYSICAL_TO_VIRTUAL(gSegments[0])) {
-        return 0;
-    }
-    return camData[camId].numCameras;
+    return camData->numCameras;
 }
 
 /**
@@ -3954,17 +3969,12 @@ u16 SurfaceType_GetNumCameras(CollisionContext* colCtx, CollisionPoly* poly, s32
  * CamData Get camPosData
  */
 Vec3s* func_80041C10(CollisionContext* colCtx, s32 camId, s32 bgId) {
-    CollisionHeader* colHeader = BgCheck_GetCollisionHeader(colCtx, bgId);
-    CamData* cameraDataList;
+    CamData* camData = BgCheck_GetCamDataEntry(BgCheck_GetCollisionHeader(colCtx, bgId), camId);
 
-    if (colHeader == NULL) {
+    if (camData == NULL) {
         return NULL;
     }
-    cameraDataList = colHeader->cameraDataList;
-    if (cameraDataList == PHYSICAL_TO_VIRTUAL(gSegments[0])) {
-        return NULL;
-    }
-    return (Vec3s*)SEGMENTED_TO_VIRTUAL(cameraDataList[camId].camPosData);
+    return (Vec3s*)SEGMENTED_TO_VIRTUAL(camData->camPosData);
 }
 
 /**
@@ -4310,13 +4320,13 @@ u32 WaterBox_GetCamDataIndex(CollisionContext* colCtx, WaterBox* waterBox) {
  */
 u16 WaterBox_GetCameraSType(CollisionContext* colCtx, WaterBox* waterBox) {
     s32 camId = WaterBox_GetCamDataIndex(colCtx, waterBox);
-    CamData* camData = colCtx->colHeader->cameraDataList;
+    CamData* camData = BgCheck_GetCamDataEntry(colCtx->colHeader, camId);
 
-    if (camData == PHYSICAL_TO_VIRTUAL(gSegments[0])) {
+    if (camData == NULL) {
         return 0;
     }
 
-    return colCtx->colHeader->cameraDataList[camId].cameraSType;
+    return camData->cameraSType;
 }
 
 /**

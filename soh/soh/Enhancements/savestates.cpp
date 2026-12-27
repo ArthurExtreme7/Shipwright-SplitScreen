@@ -252,8 +252,8 @@ typedef struct SaveStateInfo {
     int32_t D_80B41DAC_copy;
 
     // z_en_zf
-    int16_t D_80B4A1B0_copy;
-    int16_t D_80B4A1B4_copy;
+    int16_t gEnZfTagRequests_copy[3];
+    int16_t gEnZfTurns_copy[3];
 
     int32_t D_80B5A468_copy;
     int32_t D_80B5A494_copy;
@@ -611,8 +611,8 @@ void SaveState::SaveOverlayStaticData(void) {
     info->sEnXcFlameSpawned_copy = sEnXcFlameSpawned;
     info->D_80B41DA8_copy = D_80B41DA8;
     info->D_80B41DAC_copy = D_80B41DAC;
-    info->D_80B4A1B0_copy = D_80B4A1B0;
-    info->D_80B4A1B4_copy = D_80B4A1B4;
+    memcpy(info->gEnZfTagRequests_copy, gEnZfTagRequests, sizeof(gEnZfTagRequests));
+    memcpy(info->gEnZfTurns_copy, gEnZfTurns, sizeof(gEnZfTurns));
     info->D_80B5A468_copy = D_80B5A468;
     info->D_80B5A494_copy = D_80B5A494;
     info->D_80B5A4BC_copy = D_80B5A4BC;
@@ -683,8 +683,8 @@ void SaveState::LoadOverlayStaticData(void) {
     sEnXcFlameSpawned = info->sEnXcFlameSpawned_copy;
     D_80B41DA8 = info->D_80B41DA8_copy;
     D_80B41DAC = info->D_80B41DAC_copy;
-    D_80B4A1B0 = info->D_80B4A1B0_copy;
-    D_80B4A1B4 = info->D_80B4A1B4_copy;
+    memcpy(gEnZfTagRequests, info->gEnZfTagRequests_copy, sizeof(gEnZfTagRequests));
+    memcpy(gEnZfTurns, info->gEnZfTurns_copy, sizeof(gEnZfTurns));
     D_80B5A468 = info->D_80B5A468_copy;
     D_80B5A494 = info->D_80B5A494_copy;
     D_80B5A4BC = info->D_80B5A4BC_copy;

@@ -512,9 +512,11 @@ void BossRush_HandleBlueWarp(PlayState* play, f32 warpPosX, f32 warpPosZ) {
 void BossRush_HandleBlueWarpHeal(PlayState* play) {
 
     // This function gets called multiple times per blue warp, so only heal when player isn't at max HP.
-    if (gSaveContext.ship.quest.data.bossRush.options[BR_OPTIONS_HEAL] == BR_CHOICE_HEAL_EVERYBOSS &&
-        gSaveContext.health != gSaveContext.healthCapacity) {
-        Health_ChangeBy(play, 320, GET_PLAYER(play));
+    if (gSaveContext.ship.quest.data.bossRush.options[BR_OPTIONS_HEAL] == BR_CHOICE_HEAL_EVERYBOSS) {
+        if (gSaveContext.health != gSaveContext.healthCapacity) {
+            Health_ChangeBy(play, 320, GET_PLAYER(play));
+        }
+        LocalMP_RestoreOtherPlayers(play, false);
     }
 }
 
@@ -553,6 +555,7 @@ void BossRush_HandleCompleteBoss(PlayState* play) {
     if (gSaveContext.ship.quest.data.bossRush.options[BR_OPTIONS_HEAL] == BR_CHOICE_HEAL_EVERYBOSS &&
         play->sceneNum == SCENE_GANONDORF_BOSS) {
         Health_ChangeBy(play, 320, GET_PLAYER(play));
+        LocalMP_RestoreOtherPlayers(play, false);
     }
 
     if ((CheckDungeonCount() == 3 &&
@@ -616,6 +619,7 @@ extern "C" void BossRush_InitSave() {
 
     gSaveContext.healthCapacity = health;
     gSaveContext.health = health;
+    gSaveContext.health2 = gSaveContext.health3 = gSaveContext.health4 = health;
 
     // Skip boss cutscenes
     gSaveContext.eventChkInf[7] |= 1;    // gohma

@@ -21,6 +21,11 @@ static void UpdateRupeeDash() {
     // Initialize Timer
     static uint16_t rupeeDashTimer = 0;
 
+    // The rupees are shared, so this may only count once per frame, not once per player.
+    if (!LocalMP_IsFirstPlayerUpdate(gPlayState)) {
+        return;
+    }
+
     // Did time change by DashInterval?
     if (rupeeDashTimer < CVAR_RUPEE_DASH_INTERVAL_TIME) {
         rupeeDashTimer++;
@@ -32,7 +37,13 @@ static void UpdateRupeeDash() {
         uint16_t walletSize = (CUR_UPG_VALUE(UPG_WALLET) + 1) * -1;
         Rupees_ChangeBy(walletSize);
     } else {
-        Health_ChangeBy(gPlayState, -16, GET_PLAYER(gPlayState));
+        for (s32 port = 1; port <= 4; port++) {
+            Player* player = LocalMP_IsHudPortHidden(port) ? nullptr : LocalMP_FindPlayerByPort(gPlayState, port);
+
+            if (player != nullptr && !(player->stateFlags1 & PLAYER_STATE1_DEAD)) {
+                Health_ChangeBy(gPlayState, -16, player);
+            }
+        }
     }
 }
 

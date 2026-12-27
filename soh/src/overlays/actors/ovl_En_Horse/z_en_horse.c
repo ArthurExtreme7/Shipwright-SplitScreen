@@ -11,6 +11,98 @@
 #include "scenes/overworld/spot09/spot09_scene.h"
 #include <assert.h>
 
+// ---- SoH local multiplayer --------------------------------------------------------------------------------------
+// Every player can ride a horse of their own: Epona's song brings one extra Epona for each of players 2-4. A horse
+// works for "its" player: the one riding it, else the player it belongs to, else player 1 (the original game).
+
+static u8 sLocalMPHorseWanted[5]; // ports that called their Epona this session (she comes back in later scenes)
+static u8 sLocalMPHorseCalled[5]; // ports whose Epona should answer the song that was just played
+
+static Player* EnHorse_GetPlayer(EnHorse* this, PlayState* play) {
+    Actor* child = this->actor.child;
+
+    if ((child != NULL) && (child->id == ACTOR_PLAYER) && (child->update != NULL)) {
+        return (Player*)child;
+    }
+    if (this->localMPOwnerPort >= 2) {
+        Player* owner = LocalMP_FindPlayerByPort(play, this->localMPOwnerPort);
+
+        if (owner != NULL) {
+            return owner;
+        }
+    }
+    return GET_PLAYER(play);
+}
+
+static s32 EnHorse_GetPlayerPort(Player* player) {
+    if ((player != NULL) && player->isSecondPlayer && (player->controllerPort >= 2) && (player->controllerPort <= 4)) {
+        return player->controllerPort;
+    }
+    return 1;
+}
+
+static Input* EnHorse_GetRiderInput(EnHorse* this, PlayState* play) {
+    // While an actor updates, the player it deals with is swapped into the first input slot (see z_actor.c).
+    return &play->state.input[LocalMP_GetInputIndex(EnHorse_GetPlayerPort(EnHorse_GetPlayer(this, play)) - 1)];
+}
+
+// The closest player who could get on this horse: not riding (or about to ride) another one.
+static Player* EnHorse_GetMountCandidate(EnHorse* this, PlayState* play) {
+    Actor* actor;
+    Player* best = NULL;
+    f32 bestDist = 0.0f;
+
+    if (LocalMP_GetPlayerCount() <= 1) {
+        return GET_PLAYER(play);
+    }
+
+    for (actor = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; actor != NULL; actor = actor->next) {
+        Player* player = (Player*)actor;
+        f32 dist;
+
+        if ((actor->id != ACTOR_PLAYER) || (actor->update == NULL) || (player->stateFlags1 & PLAYER_STATE1_ON_HORSE) ||
+            ((player->rideActor != NULL) && (player->rideActor != &this->actor))) {
+            continue;
+        }
+        dist = Actor_WorldDistXZToActor(&this->actor, actor);
+        if ((best == NULL) || (dist < bestDist)) {
+            best = player;
+            bestDist = dist;
+        }
+    }
+    return best;
+}
+
+static EnHorse* EnHorse_FindLocalMPHorse(PlayState* play, s32 port) {
+    Actor* actor;
+
+    for (actor = play->actorCtx.actorLists[ACTORCAT_BG].head; actor != NULL; actor = actor->next) {
+        if ((actor->id == ACTOR_EN_HORSE) && (actor->update != NULL) &&
+            (((EnHorse*)actor)->localMPOwnerPort == port)) {
+            return (EnHorse*)actor;
+        }
+    }
+    return NULL;
+}
+
+void EnHorse_LocalMPOnEponaSong(PlayState* play) {
+    s32 port;
+
+    if (LocalMP_GetPlayerCount() <= 1) {
+        return;
+    }
+    for (port = 2; port <= 4; port++) {
+        if (LocalMP_FindPlayerByPort(play, port) != NULL) {
+            sLocalMPHorseWanted[port] = true;
+            sLocalMPHorseCalled[port] = true;
+        }
+    }
+}
+
+s32 EnHorse_IsLocalMPExtraHorse(Actor* horse) {
+    return (horse != NULL) && (horse->id == ACTOR_EN_HORSE) && (((EnHorse*)horse)->localMPOwnerPort >= 2);
+}
+
 #define FLAGS ACTOR_FLAG_UPDATE_CULLING_DISABLED
 
 typedef void (*EnHorseCsFunc)(EnHorse*, PlayState*, CsCmdActorCue*);
@@ -585,8 +677,8 @@ void EnHorse_UpdateIngoRaceInfo(EnHorse* this, PlayState* play, RaceInfo* raceIn
         this->actor.shape.rot.y = this->actor.world.rot.y;
     }
 
-    sp50 = Actor_WorldDistXZToActor(&this->actor, &GET_PLAYER(play)->actor);
-    relPlayerYaw = Actor_WorldYawTowardActor(&this->actor, &GET_PLAYER(play)->actor) - this->actor.world.rot.y;
+    sp50 = Actor_WorldDistXZToActor(&this->actor, &EnHorse_GetPlayer(this, play)->actor);
+    relPlayerYaw = Actor_WorldYawTowardActor(&this->actor, &EnHorse_GetPlayer(this, play)->actor) - this->actor.world.rot.y;
     if (sp50 <= 200.0f || (fabsf(Math_SinS(relPlayerYaw)) < 0.8f && Math_CosS(relPlayerYaw) > 0.0f)) {
         if (this->actor.speedXZ < this->ingoHorseMaxSpeed) {
             this->actor.speedXZ += 0.47f;
@@ -681,7 +773,7 @@ s32 EnHorse_Spawn(EnHorse* this, PlayState* play) {
 
     for (i = 0; i < 169; i++) {
         if (sHorseSpawns[i].scene == play->sceneNum) {
-            player = GET_PLAYER(play);
+            player = EnHorse_GetPlayer(this, play);
             if (play->sceneNum != SCENE_LON_LON_RANCH ||
                 //! Same flag checked twice
                 (Flags_GetEventChkInf(EVENTCHKINF_EPONA_OBTAINED) &&
@@ -703,7 +795,7 @@ s32 EnHorse_Spawn(EnHorse* this, PlayState* play) {
                     this->actor.world.pos.z = sHorseSpawns[i].pos.z;
                     this->actor.prevPos = this->actor.world.pos;
                     this->actor.world.rot.y = sHorseSpawns[i].angle;
-                    this->actor.shape.rot.y = Actor_WorldYawTowardActor(&this->actor, &GET_PLAYER(play)->actor);
+                    this->actor.shape.rot.y = Actor_WorldYawTowardActor(&this->actor, &EnHorse_GetPlayer(this, play)->actor);
                     spawn = true;
                     SkinMatrix_Vec3fMtxFMultXYZW(&play->viewProjectionMtxF, &this->actor.world.pos,
                                                  &this->actor.projectedPos, &this->actor.projectedW);
@@ -725,9 +817,9 @@ void EnHorse_ResetRace(EnHorse* this, PlayState* play) {
 }
 
 s32 EnHorse_PlayerCanMove(EnHorse* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = EnHorse_GetPlayer(this, play);
 
-    if ((player->stateFlags1 & PLAYER_STATE1_LOADING) || func_8002DD78(GET_PLAYER(play)) == 1 ||
+    if ((player->stateFlags1 & PLAYER_STATE1_LOADING) || func_8002DD78(EnHorse_GetPlayer(this, play)) == 1 ||
         (player->stateFlags1 & PLAYER_STATE1_FIRST_PERSON) || ((this->stateFlags & ENHORSE_FLAG_19) && !this->inRace) ||
         this->action == ENHORSE_ACT_HBA || player->actor.flags & ACTOR_FLAG_TALK || play->csCtx.state != 0) {
         return false;
@@ -911,7 +1003,7 @@ void EnHorse_Destroy(Actor* thisx, PlayState* play) {
 }
 
 void EnHorse_RotateToPlayer(EnHorse* this, PlayState* play) {
-    EnHorse_RotateToPoint(this, play, &GET_PLAYER(play)->actor.world.pos, 400);
+    EnHorse_RotateToPoint(this, play, &EnHorse_GetPlayer(this, play)->actor.world.pos, 400);
     if (this->stateFlags & ENHORSE_OBSTACLE) {
         this->actor.world.rot.y += 800.0f;
     }
@@ -1521,7 +1613,7 @@ void EnHorse_Reverse(EnHorse* this, PlayState* play) {
     f32 stickMag;
     s16 stickAngle;
     s16 turnAmount;
-    Player* player = GET_PLAYER(play);
+    Player* player = EnHorse_GetPlayer(this, play);
 
     EnHorse_PlayWalkingSound(this);
     EnHorse_StickDirection(&this->curStick, &stickMag, &stickAngle);
@@ -1752,10 +1844,16 @@ void EnHorse_Inactive(EnHorse* this, PlayState* play2) {
             this->stateFlags &= ~ENHORSE_INACTIVE;
             gSaveContext.horseData.scene = play->sceneNum;
 
-            // Focus the camera on Epona
-            Camera_SetParam(play->cameraPtrs[0], 8, this);
-            Camera_ChangeSetting(play->cameraPtrs[0], 0x38);
-            Camera_SetCameraData(play->cameraPtrs[0], 4, NULL, NULL, 0x51, 0, 0);
+            // SoH: an extra Epona must not take over player 1's camera.
+            if (this->localMPOwnerPort < 2) {
+                // Focus the camera on Epona
+                // SoH: an extra Epona must not take over player 1's camera.
+                if (this->localMPOwnerPort < 2) {
+                    Camera_SetParam(play->cameraPtrs[0], 8, this);
+                    Camera_ChangeSetting(play->cameraPtrs[0], 0x38);
+                    Camera_SetCameraData(play->cameraPtrs[0], 4, NULL, NULL, 0x51, 0, 0);
+                }
+            }
         }
     }
     if (!(this->stateFlags & ENHORSE_INACTIVE)) {
@@ -1827,9 +1925,12 @@ void EnHorse_Idle(EnHorse* this, PlayState* play) {
                                        &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
                 this->followTimer = 0;
                 EnHorse_SetFollowAnimation(this, play);
-                Camera_SetParam(play->cameraPtrs[0], 8, this);
-                Camera_ChangeSetting(play->cameraPtrs[0], 0x38);
-                Camera_SetCameraData(play->cameraPtrs[0], 4, NULL, NULL, 0x51, 0, 0);
+                // SoH: an extra Epona must not take over player 1's camera.
+                if (this->localMPOwnerPort < 2) {
+                    Camera_SetParam(play->cameraPtrs[0], 8, this);
+                    Camera_ChangeSetting(play->cameraPtrs[0], 0x38);
+                    Camera_SetCameraData(play->cameraPtrs[0], 4, NULL, NULL, 0x51, 0, 0);
+                }
             }
         } else {
             Audio_PlaySoundGeneral(NA_SE_EV_HORSE_NEIGH, &this->actor.projectedPos, 4, &gSfxDefaultFreqAndVolScale,
@@ -1877,7 +1978,7 @@ void EnHorse_SetFollowAnimation(EnHorse* this, PlayState* play) {
     s32 animId = ENHORSE_ANIM_WALK;
     f32 distToPlayer;
 
-    distToPlayer = Actor_WorldDistXZToActor(&this->actor, &GET_PLAYER(play)->actor);
+    distToPlayer = Actor_WorldDistXZToActor(&this->actor, &EnHorse_GetPlayer(this, play)->actor);
     if (distToPlayer > 400.0f) {
         animId = ENHORSE_ANIM_GALLOP;
     } else if (!(distToPlayer <= 300.0f)) {
@@ -1915,14 +2016,14 @@ void EnHorse_FollowPlayer(EnHorse* this, PlayState* play) {
     f32 angleDiff;
 
     DREG(53) = 0;
-    distToPlayer = Actor_WorldDistXZToActor(&this->actor, &GET_PLAYER(play)->actor);
+    distToPlayer = Actor_WorldDistXZToActor(&this->actor, &EnHorse_GetPlayer(this, play)->actor);
 
     // First rotate if the player is behind
     if ((this->playerDir == PLAYER_DIR_BACK_R || this->playerDir == PLAYER_DIR_BACK_L) &&
         (distToPlayer > 300.0f && !(this->stateFlags & ENHORSE_TURNING_TO_PLAYER))) {
         this->animationIdx = ENHORSE_ANIM_REARING;
         this->stateFlags |= ENHORSE_TURNING_TO_PLAYER;
-        this->angleToPlayer = Actor_WorldYawTowardActor(&this->actor, &GET_PLAYER(play)->actor);
+        this->angleToPlayer = Actor_WorldYawTowardActor(&this->actor, &EnHorse_GetPlayer(this, play)->actor);
         angleDiff = (f32)this->angleToPlayer - (f32)this->actor.world.rot.y;
         if (angleDiff > 32767.f) {
             angleDiff -= 32767.0f;
@@ -2585,7 +2686,7 @@ void EnHorse_InitFleePlayer(EnHorse* this) {
 }
 
 void EnHorse_FleePlayer(EnHorse* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = EnHorse_GetPlayer(this, play);
     f32 distToHome;
     f32 playerDistToHome;
     f32 distToPlayer;
@@ -3019,11 +3120,18 @@ s32 EnHorse_GetMountSide(EnHorse* this, PlayState* play);
 void EnHorse_MountDismount(EnHorse* this, PlayState* play) {
     s32 pad[2];
     s32 mountSide;
-    Player* player = GET_PLAYER(play);
+    Player* player = EnHorse_GetMountCandidate(this, play);
 
-    mountSide = EnHorse_GetMountSide(this, play);
+    mountSide = (player != NULL) ? EnHorse_GetMountSide(this, play) : 0;
     if (mountSide != 0 && !(this->stateFlags & ENHORSE_UNRIDEABLE) && player->rideActor == NULL) {
-        Actor_SetRideActor(play, &this->actor, mountSide);
+        // Actor_SetRideActor picks the closest player, who may be the one riding another horse.
+        if (!(player->stateFlags1 &
+              (PLAYER_STATE1_DEAD | PLAYER_STATE1_CARRYING_ACTOR | PLAYER_STATE1_CHARGING_SPIN_ATTACK |
+               PLAYER_STATE1_HANGING_OFF_LEDGE | PLAYER_STATE1_CLIMBING_LEDGE | PLAYER_STATE1_JUMPING |
+               PLAYER_STATE1_FREEFALL | PLAYER_STATE1_FIRST_PERSON | PLAYER_STATE1_CLIMBING_LADDER))) {
+            player->rideActor = &this->actor;
+            player->mountSide = mountSide;
+        }
     }
 
     if (this->playerControlled == false && Actor_IsMounted(play, &this->actor) == true) {
@@ -3061,9 +3169,10 @@ void EnHorse_StickDirection(Vec2f* curStick, f32* stickMag, s16* angle) {
 
 void EnHorse_UpdateStick(EnHorse* this, PlayState* play) {
     this->lastStick = this->curStick;
-    this->curStick.x =
-        play->state.input[0].rel.stick_x * (CVarGetInteger(CVAR_ENHANCEMENT("MirroredWorld"), 0) ? -1 : 1);
-    this->curStick.y = play->state.input[0].rel.stick_y;
+    Input* input = EnHorse_GetRiderInput(this, play);
+
+    this->curStick.x = input->rel.stick_x * (CVarGetInteger(CVAR_ENHANCEMENT("MirroredWorld"), 0) ? -1 : 1);
+    this->curStick.y = input->rel.stick_y;
 }
 
 void EnHorse_ResolveCollision(EnHorse* this, PlayState* play, CollisionPoly* colPoly) {
@@ -3324,7 +3433,9 @@ void EnHorse_CheckBoost(EnHorse* thisx, PlayState* play2) {
 
     if (this->action == ENHORSE_ACT_MOUNTED_WALK || this->action == ENHORSE_ACT_MOUNTED_TROT ||
         this->action == ENHORSE_ACT_MOUNTED_GALLOP) {
-        if (CHECK_BTN_ALL(play->state.input[0].press.button, BTN_A) && (play->interfaceCtx.unk_1EE == 8)) {
+        // The A button prompt on the HUD belongs to player 1; the others boost whenever they ride.
+        if (CHECK_BTN_ALL(EnHorse_GetRiderInput(this, play)->press.button, BTN_A) &&
+            ((play->interfaceCtx.unk_1EE == 8) || (EnHorse_GetPlayerPort(EnHorse_GetPlayer(this, play)) != 1))) {
             if (!(this->stateFlags & ENHORSE_BOOST) && !(this->stateFlags & ENHORSE_FLAG_8) &&
                 !(this->stateFlags & ENHORSE_FLAG_9)) {
                 if (this->numBoosts > 0) {
@@ -3406,34 +3517,27 @@ void EnHorse_RegenBoost(EnHorse* this, PlayState* play) {
     play->interfaceCtx.numHorseBoosts = this->numBoosts;
 }
 
-void EnHorse_UpdatePlayerDir(EnHorse* this, PlayState* play) {
-    EnHorse* pad;
-    s16 angle;
-    f32 s;
-    f32 c;
+static s32 EnHorse_CalcPlayerDir(EnHorse* this, Player* player);
 
-    angle = Actor_WorldYawTowardActor(&this->actor, &GET_PLAYER(play)->actor) - this->actor.world.rot.y;
-    s = Math_SinS(angle);
-    c = Math_CosS(angle);
+void EnHorse_UpdatePlayerDir(EnHorse* this, PlayState* play) {
+    this->playerDir = EnHorse_CalcPlayerDir(this, EnHorse_GetPlayer(this, play));
+}
+
+static s32 EnHorse_CalcPlayerDir(EnHorse* this, Player* player) {
+    s16 angle = Actor_WorldYawTowardActor(&this->actor, &player->actor) - this->actor.world.rot.y;
+    f32 s = Math_SinS(angle);
+    f32 c = Math_CosS(angle);
+
     if (s > 0.8660254f) { // sin(60 degrees)
-        this->playerDir = PLAYER_DIR_SIDE_L;
-    } else if (s < -0.8660254f) { // -sin(60 degrees)
-        this->playerDir = PLAYER_DIR_SIDE_R;
-    } else {
-        if (c > 0.0f) {
-            if (s > 0) {
-                this->playerDir = PLAYER_DIR_FRONT_L;
-            } else {
-                this->playerDir = PLAYER_DIR_FRONT_R;
-            }
-        } else {
-            if (s > 0) {
-                this->playerDir = PLAYER_DIR_BACK_L;
-            } else {
-                this->playerDir = PLAYER_DIR_BACK_R;
-            }
-        }
+        return PLAYER_DIR_SIDE_L;
     }
+    if (s < -0.8660254f) { // -sin(60 degrees)
+        return PLAYER_DIR_SIDE_R;
+    }
+    if (c > 0.0f) {
+        return (s > 0) ? PLAYER_DIR_FRONT_L : PLAYER_DIR_FRONT_R;
+    }
+    return (s > 0) ? PLAYER_DIR_BACK_L : PLAYER_DIR_BACK_R;
 }
 
 void EnHorse_TiltBody(EnHorse* this, PlayState* play) {
@@ -3461,7 +3565,7 @@ void EnHorse_TiltBody(EnHorse* this, PlayState* play) {
 }
 
 s32 EnHorse_UpdateConveyors(EnHorse* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Player* player = EnHorse_GetPlayer(this, play);
     s16 conveyorDir;
 
     if ((this->actor.floorPoly == NULL) && (this != (EnHorse*)player->rideActor)) {
@@ -3485,12 +3589,121 @@ s32 EnHorse_RandInt(f32 range) {
     return Rand_ZeroOne() * range;
 }
 
-void EnHorse_Update(Actor* thisx, PlayState* play2) {
+static void EnHorse_UpdateImpl(Actor* thisx, PlayState* play2);
+static void EnHorse_LocalMPUpdateExtraHorses(EnHorse* this, PlayState* play);
+
+void EnHorse_Update(Actor* thisx, PlayState* play) {
+    EnHorse* this = (EnHorse*)thisx;
+    s16 songCalled = DREG(53);
+
+    if (this->localMPOwnerPort < 2) {
+        EnHorse_UpdateImpl(thisx, play);
+        EnHorse_LocalMPUpdateExtraHorses(this, play);
+        return;
+    }
+
+    // An extra Epona whose player left goes too, unless somebody is on her.
+    if ((LocalMP_FindPlayerByPort(play, this->localMPOwnerPort) == NULL) && (this->actor.child == NULL)) {
+        Actor_Kill(thisx);
+        return;
+    }
+
+    // Epona's song (DREG(53)) is answered by the original Epona. Extra ones only answer the call meant for them, and
+    // must never consume the original's: she would then not come.
+    DREG(53) = sLocalMPHorseCalled[this->localMPOwnerPort] ? 1 : 0;
+    sLocalMPHorseCalled[this->localMPOwnerPort] = false;
+    EnHorse_UpdateImpl(thisx, play);
+    DREG(53) = songCalled;
+}
+
+// The original Epona brings the extra ones: once she is out (called, or already here in this scene), every player who
+// called theirs gets one, coming from the nearest horse spawn point like she does.
+static void EnHorse_LocalMPUpdateExtraHorses(EnHorse* this, PlayState* play) {
+    s32 port;
+
+    if ((LocalMP_GetPlayerCount() <= 1) || (this->type != HORSE_EPONA) || (this->stateFlags & ENHORSE_INACTIVE) ||
+        (this->action == ENHORSE_ACT_INGO_RACE) || (this->action == ENHORSE_ACT_CS_UPDATE) ||
+        (this->action == ENHORSE_ACT_HBA) || (this->action == ENHORSE_ACT_FLEE_PLAYER) || !LINK_IS_ADULT ||
+        (play->sceneNum == SCENE_LON_LON_BUILDINGS) || (play->sceneNum == SCENE_STABLE) ||
+        (play->csCtx.state != CS_STATE_IDLE) || (play->transitionTrigger != TRANS_TRIGGER_OFF) ||
+        !Flags_GetEventChkInf(EVENTCHKINF_EPONA_OBTAINED)) {
+        return;
+    }
+
+    for (port = 2; port <= 4; port++) {
+        Player* owner;
+        Actor* spawned;
+        EnHorse* horse;
+        s16 savedSong;
+        bool called;
+
+        if (!sLocalMPHorseWanted[port] || ((owner = LocalMP_FindPlayerByPort(play, port)) == NULL) ||
+            (EnHorse_FindLocalMPHorse(play, port) != NULL)) {
+            continue;
+        }
+
+        // EnHorse_Init clears DREG(53) (the song), which is not the new horse's to clear.
+        savedSong = DREG(53);
+        spawned = Actor_Spawn(&play->actorCtx, play, ACTOR_EN_HORSE, owner->actor.world.pos.x,
+                              owner->actor.world.pos.y, owner->actor.world.pos.z, 0, owner->actor.shape.rot.y, 0, 0);
+        DREG(53) = savedSong;
+        if (spawned == NULL) {
+            continue;
+        }
+
+        horse = (EnHorse*)spawned;
+        horse->localMPOwnerPort = port;
+        called = sLocalMPHorseCalled[port];
+        sLocalMPHorseCalled[port] = false;
+
+        if (EnHorse_Spawn(horse, play)) {
+            // Several horses come from the same spawn point: line them up instead of stacking them.
+            Vec3f pos = horse->actor.world.pos;
+            CollisionPoly* poly;
+            s32 bgId;
+            f32 floorY;
+            f32 offset = (port - 1) * 70.0f;
+
+            pos.x += Math_CosS(horse->actor.world.rot.y) * offset;
+            pos.z -= Math_SinS(horse->actor.world.rot.y) * offset;
+            pos.y += 50.0f;
+            floorY = BgCheck_EntityRaycastFloor3(&play->colCtx, &poly, &bgId, &pos);
+            if ((floorY > BGCHECK_Y_MIN) && (fabsf(floorY - horse->actor.world.pos.y) < 60.0f)) {
+                pos.y = floorY;
+                horse->actor.world.pos = horse->actor.prevPos = pos;
+            }
+        } else {
+            // No spawn point in this scene: come in from behind the player.
+            Vec3f pos = owner->actor.world.pos;
+            CollisionPoly* poly;
+            s32 bgId;
+            f32 floorY;
+
+            pos.x -= Math_SinS(owner->actor.shape.rot.y) * 250.0f;
+            pos.z -= Math_CosS(owner->actor.shape.rot.y) * 250.0f;
+            pos.y += 50.0f;
+            floorY = BgCheck_EntityRaycastFloor3(&play->colCtx, &poly, &bgId, &pos);
+            if ((floorY > BGCHECK_Y_MIN) && (fabsf(floorY - owner->actor.world.pos.y) < 80.0f)) {
+                pos.y = floorY;
+                horse->actor.world.pos = horse->actor.prevPos = pos;
+            }
+        }
+
+        if (called) {
+            Audio_PlaySoundGeneral(NA_SE_EV_HORSE_NEIGH, &horse->actor.projectedPos, 4, &gSfxDefaultFreqAndVolScale,
+                                   &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
+            horse->followTimer = 0;
+            EnHorse_SetFollowAnimation(horse, play);
+        }
+    }
+}
+
+static void EnHorse_UpdateImpl(Actor* thisx, PlayState* play2) {
     EnHorse* this = (EnHorse*)thisx;
     PlayState* play = play2;
     Vec3f dustAcc = { 0.0f, 0.0f, 0.0f };
     Vec3f dustVel = { 0.0f, 1.0f, 0.0f };
-    Player* player = GET_PLAYER(play);
+    Player* player = EnHorse_GetPlayer(this, play);
 
     this->lastYaw = thisx->shape.rot.y;
     EnHorse_UpdateStick(this, play);
@@ -3631,10 +3844,13 @@ void EnHorse_Update(Actor* thisx, PlayState* play2) {
 }
 
 s32 EnHorse_PlayerDirToMountSide(EnHorse* this, PlayState* play, Player* player) {
-    if (this->playerDir == PLAYER_DIR_SIDE_L) {
+    // The side of the player who wants to get on, who need not be the one this horse follows.
+    s32 playerDir = EnHorse_CalcPlayerDir(this, player);
+
+    if (playerDir == PLAYER_DIR_SIDE_L) {
         return -1;
     }
-    if (this->playerDir == PLAYER_DIR_SIDE_R) {
+    if (playerDir == PLAYER_DIR_SIDE_R) {
         return 1;
     }
     return 0;
@@ -3669,7 +3885,12 @@ s32 EnHorse_GetMountSide(EnHorse* this, PlayState* play) {
     if ((this->animationIdx != ENHORSE_ANIM_IDLE) && (this->animationIdx != ENHORSE_ANIM_WHINNEY)) {
         return 0;
     }
-    return EnHorse_MountSideCheck(this, play, GET_PLAYER(play));
+    Player* candidate = EnHorse_GetMountCandidate(this, play);
+
+    if (candidate == NULL) {
+        return 0;
+    }
+    return EnHorse_MountSideCheck(this, play, candidate);
 }
 
 void EnHorse_RandomOffset(Vec3f* src, f32 dist, Vec3f* dst) {

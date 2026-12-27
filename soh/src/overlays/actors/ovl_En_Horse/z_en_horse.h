@@ -160,6 +160,8 @@ typedef struct EnHorse {
     /* 0x03D8 */ Vec3f frontLeftHoof;
     /* 0x03E4 */ Vec3f backRightHoof;
     /* 0x03F0 */ Vec3f backLeftHoof;
+    // SoH local multiplayer: controller port (2-4) of the player this extra Epona belongs to. 0 for every other horse.
+    s8 localMPOwnerPort;
 } EnHorse; // size = 0x03FC
 
 #define EN_HORSE_CHECK_1(horseActor) \

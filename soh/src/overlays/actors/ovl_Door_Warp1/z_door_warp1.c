@@ -486,6 +486,59 @@ s32 DoorWarp1_PlayerInRange(DoorWarp1* this, PlayState* play) {
     return ret;
 }
 
+/**
+ * Everybody leaves through the warp together: whoever is far away is brought over, then all of them walk into the
+ * light. Player 1 takes the middle because the cameras and the rest of the sequence follow them.
+ */
+static void DoorWarp1_GatherPlayers(DoorWarp1* this, PlayState* play, s32 setWalkTarget) {
+    Actor* other;
+
+    for (other = play->actorCtx.actorLists[ACTORCAT_PLAYER].head; other != NULL; other = other->next) {
+        Player* player = (Player*)other;
+        Vec3f spot = this->actor.world.pos;
+
+        if ((other->id != ACTOR_PLAYER) || (other->update == NULL)) {
+            continue;
+        }
+        if (player->controllerPort >= 2) {
+            s16 angle = (player->controllerPort - 2) * 0x5555;
+
+            spot.x += Math_SinS(angle) * 28.0f;
+            spot.z += Math_CosS(angle) * 28.0f;
+        }
+        if ((Math_Vec3f_DistXZ(&other->world.pos, &spot) > 100.0f) ||
+            (fabsf(other->world.pos.y - this->actor.world.pos.y) > 60.0f)) {
+            Vec3f start = spot;
+            s16 yaw = Math_Vec3f_Yaw(&start, &this->actor.world.pos);
+
+            if (player->controllerPort < 2) {
+                start.z += 40.0f;
+                yaw = -0x8000;
+            }
+            Player_LocalMPPlaceAt(play, player, &start, yaw, this->actor.room);
+        }
+        if (setWalkTarget) {
+            player->unk_450.x = spot.x;
+            player->unk_450.z = spot.z;
+        }
+    }
+}
+
+/** The sequence only moves player 1, so let the others rise with them. */
+static void DoorWarp1_LiftOtherPlayers(DoorWarp1* this, PlayState* play) {
+    Player* player1 = GET_PLAYER(play);
+    Actor* other;
+
+    for (other = player1->actor.next; other != NULL; other = other->next) {
+        if ((other->id == ACTOR_PLAYER) && (other->update != NULL)) {
+            other->gravity = player1->actor.gravity;
+            if (this->actionFunc == DoorWarp1_AdultWarpOut) {
+                other->velocity.y = player1->actor.velocity.y;
+            }
+        }
+    }
+}
+
 void DoorWarp1_ChildWarpIdle(DoorWarp1* this, PlayState* play) {
     Player* player;
 
@@ -496,11 +549,9 @@ void DoorWarp1_ChildWarpIdle(DoorWarp1* this, PlayState* play) {
 
         Audio_PlaySoundGeneral(NA_SE_EV_LINK_WARP, &player->actor.projectedPos, 4, &gSfxDefaultFreqAndVolScale,
                                &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
+        DoorWarp1_GatherPlayers(this, play, true);
         OnePointCutscene_Init(play, 0x25E7, 999, &this->actor, MAIN_CAM);
         Player_SetCsActionWithHaltedActors(play, &this->actor, 10);
-
-        player->unk_450.x = this->actor.world.pos.x;
-        player->unk_450.z = this->actor.world.pos.z;
         this->unk_1B2 = 1;
         DoorWarp1_SetupAction(this, DoorWarp1_ChildWarpOut);
     }
@@ -583,6 +634,7 @@ void DoorWarp1_RutoWarpIdle(DoorWarp1* this, PlayState* play) {
 
     if (this->rutoWarpState != WARP_BLUE_RUTO_STATE_INITIAL && DoorWarp1_PlayerInRange(this, play)) {
         this->rutoWarpState = WARP_BLUE_RUTO_STATE_ENTERED;
+        DoorWarp1_GatherPlayers(this, play, true);
         Player_SetCsActionWithHaltedActors(play, &this->actor, 10);
         this->unk_1B2 = 1;
         DoorWarp1_SetupAction(this, func_80999EE0);
@@ -607,6 +659,26 @@ void func_80999EE0(DoorWarp1* this, PlayState* play) {
         eye.x = player->actor.world.pos.x;
         eye.y = 43.0f;
         eye.z = player->actor.world.pos.z;
+
+        // This camera looks at Ruto through player 1's eyes: keep the others out of the picture.
+        {
+            s16 yaw = Math_Vec3f_Yaw(&this->actor.world.pos, &player->actor.world.pos);
+            Actor* other;
+
+            for (other = player->actor.next; other != NULL; other = other->next) {
+                if ((other->id == ACTOR_PLAYER) && (other->update != NULL)) {
+                    s16 angle = yaw + (((Player*)other)->controllerPort - 3) * 0x1800;
+                    Vec3f behind = player->actor.world.pos;
+
+                    behind.x += Math_SinS(angle) * 40.0f;
+                    behind.z += Math_CosS(angle) * 40.0f;
+                    other->world.pos = behind;
+                    other->prevPos = behind;
+                    ((Player*)other)->unk_450.x = behind.x;
+                    ((Player*)other)->unk_450.z = behind.z;
+                }
+            }
+        }
 
         Play_CameraSetAtEye(play, sRutoWarpSubCamId, &at, &eye);
         Play_CameraSetFov(play, sRutoWarpSubCamId, 90.0f);
@@ -688,17 +760,12 @@ void func_8099A3A4(DoorWarp1* this, PlayState* play) {
 }
 
 void DoorWarp1_AdultWarpIdle(DoorWarp1* this, PlayState* play) {
-    Player* player;
-
     Audio_PlayActorSound2(&this->actor, NA_SE_EV_WARP_HOLE - SFX_FLAG);
 
     if (GameInteractor_Should(VB_BLUE_WARP_CONSIDER_ADULT_IN_RANGE, DoorWarp1_PlayerInRange(this, play), this)) {
-        player = GET_PLAYER(play);
-
+        DoorWarp1_GatherPlayers(this, play, true);
         OnePointCutscene_Init(play, 0x25E8, 999, &this->actor, MAIN_CAM);
         Player_SetCsActionWithHaltedActors(play, &this->actor, 10);
-        player->unk_450.x = this->actor.world.pos.x;
-        player->unk_450.z = this->actor.world.pos.z;
         this->unk_1B2 = 20;
         DoorWarp1_SetupAction(this, func_8099A508);
     }
@@ -937,6 +1004,11 @@ void DoorWarp1_Update(Actor* thisx, PlayState* play) {
     DoorWarp1* this = (DoorWarp1*)thisx;
 
     this->actionFunc(this, play);
+
+    if ((this->actionFunc == DoorWarp1_ChildWarpOut) || (this->actionFunc == DoorWarp1_RutoWarpOut) ||
+        (this->actionFunc == DoorWarp1_AdultWarpOut)) {
+        DoorWarp1_LiftOtherPlayers(this, play);
+    }
 
     if (this->actor.params != WARP_PURPLE_CRYSTAL) {
         Actor_SetScale(&this->actor, this->scale / 100.0f);

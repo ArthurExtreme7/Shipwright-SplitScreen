@@ -99,8 +99,21 @@ static Vec3f sPlatformPositions[] = {
 };
 
 // These seem to relate to the tagging in/out the minibosses do
-s16 D_80B4A1B0 = 0;
-s16 D_80B4A1B4 = 1;
+// One set per fight (other / downstairs / upstairs): with several players both floors can be fought on at once.
+s16 gEnZfTagRequests[3] = { 0, 0, 0 };
+s16 gEnZfTurns[3] = { 1, 1, 1 };
+
+static s32 EnZf_GetFight(EnZf* this) {
+    if (this->actor.params < ENZF_TYPE_LIZALFOS_MINIBOSS_A) {
+        return 0;
+    }
+    return (this->actor.home.pos.y < 200.0f) ? 1 : 2;
+}
+
+#define D_80B4A1B0 (gEnZfTagRequests[EnZf_GetFight(this)])
+#define D_80B4A1B4 (gEnZfTurns[EnZf_GetFight(this)])
+
+s32 LocalMP_IsAnyPlayerOnFloor(PlayState* play, s32 roomNum, f32 minY, f32 maxY);
 
 const ActorInit En_Zf_InitVars = {
     ACTOR_EN_ZF,
@@ -276,12 +289,63 @@ s16 EnZf_SecondaryFloorCheck(EnZf* this, PlayState* play, f32 dist) {
     return ret;
 }
 
+/**
+ * The other living lizalfos of the same fight, preferably the one that takes turns with this one.
+ * The neighbor in the actor list may just as well be some other enemy.
+ */
+static EnZf* EnZf_FindPartner(EnZf* this) {
+    Actor* actor;
+    EnZf* ally = NULL;
+
+    for (actor = gPlayState->actorCtx.actorLists[ACTORCAT_ENEMY].head; actor != NULL; actor = actor->next) {
+        EnZf* other = (EnZf*)actor;
+
+        if ((other == this) || (actor->id != ACTOR_EN_ZF) || (actor->update == NULL) ||
+            (actor->colChkInfo.health == 0) || (actor->room != this->actor.room) ||
+            (EnZf_GetFight(other) != EnZf_GetFight(this))) {
+            continue;
+        }
+        if (actor->params != this->actor.params) {
+            return other;
+        }
+        ally = other;
+    }
+
+    return ally;
+}
+
+static s32 EnZf_IsFloorVisited(EnZf* this, PlayState* play) {
+    return LocalMP_IsAnyPlayerOnFloor(play, this->actor.room, this->actor.home.pos.y - 100.0f,
+                                      this->actor.home.pos.y + 100.0f);
+}
+
+static void EnZf_StartMinibossFight(EnZf* this) {
+    this->homePlatform = this->curPlatform = EnZf_FindPlatform(&this->actor.world.pos, 0);
+    EnZf_SetupDropIn(this);
+    D_80B4A1B0 = 0;
+    D_80B4A1B4 = 1;
+}
+
+/**
+ * Nobody is on this floor yet. The room may stay loaded until somebody comes, so it has to be waited for.
+ */
+static void EnZf_WaitForVisitor(Actor* thisx, PlayState* play) {
+    EnZf* this = (EnZf*)thisx;
+
+    if (Flags_GetSwitch(play, this->clearFlag)) {
+        Actor_Kill(thisx);
+    } else if (EnZf_IsFloorVisited(this, play)) {
+        Actor_ChangeCategory(play, &play->actorCtx, thisx, ACTORCAT_ENEMY);
+        thisx->update = EnZf_Update;
+        thisx->draw = EnZf_Draw;
+        EnZf_StartMinibossFight(this);
+    }
+}
+
 void EnZf_Init(Actor* thisx, PlayState* play) {
     s32 pad;
     EnZf* this = (EnZf*)thisx;
-    Player* player = GET_PLAYER(play);
     EffectBlureInit1 blureInit;
-    f32 posDiff;
 
     Actor_ProcessInitChain(thisx, sInitChain);
     thisx->targetMode = 3;
@@ -343,12 +407,15 @@ void EnZf_Init(Actor* thisx, PlayState* play) {
             func_80B45384(this);
         }
     } else { // Minibosses
-        posDiff = player->actor.world.pos.y - thisx->world.pos.y;
-
-        if ((ABS(posDiff) <= 100.0f) && !Flags_GetSwitch(play, this->clearFlag)) {
-            this->homePlatform = this->curPlatform = EnZf_FindPlatform(&thisx->world.pos, 0);
-            EnZf_SetupDropIn(this);
-            D_80B4A1B4 = 1;
+        if (Flags_GetSwitch(play, this->clearFlag)) {
+            Actor_Kill(thisx);
+        } else if (EnZf_IsFloorVisited(this, play)) {
+            EnZf_StartMinibossFight(this);
+        } else if (LocalMP_GetPlayerCount() > 1) {
+            thisx->flags &= ~ACTOR_FLAG_ATTENTION_ENABLED;
+            thisx->update = EnZf_WaitForVisitor;
+            thisx->draw = NULL;
+            Actor_ChangeCategory(play, &play->actorCtx, thisx, ACTORCAT_PROP);
         } else {
             Actor_Kill(thisx);
         }
@@ -1907,17 +1974,13 @@ void EnZf_SetupDie(EnZf* this) {
     this->actor.flags &= ~ACTOR_FLAG_ATTENTION_ENABLED;
 
     if (D_80B4A1B4 != -1) {
-        if (this->actor.prev != NULL) {
-            ((EnZf*)this->actor.prev)->unk_3F4 = 90;
+        EnZf* partner = EnZf_FindPartner(this);
 
-            if (this->actor.prev->colChkInfo.health < 3) {
-                this->actor.prev->colChkInfo.health = 3;
-            }
-        } else {
-            ((EnZf*)this->actor.next)->unk_3F4 = 90;
+        if (partner != NULL) {
+            partner->unk_3F4 = 90;
 
-            if (this->actor.next->colChkInfo.health < 3) {
-                this->actor.next->colChkInfo.health = 3;
+            if (partner->actor.colChkInfo.health < 3) {
+                partner->actor.colChkInfo.health = 3;
             }
         }
     }
@@ -1942,7 +2005,8 @@ void EnZf_Die(EnZf* this, PlayState* play) {
 
     if (SkelAnime_Update(&this->skelAnime)) {
         if (this->actor.category != ACTORCAT_PROP) {
-            if ((this->actor.params >= ENZF_TYPE_LIZALFOS_MINIBOSS_A) /* miniboss */ && (D_80B4A1B4 == -1)) {
+            if ((this->actor.params >= ENZF_TYPE_LIZALFOS_MINIBOSS_A) /* miniboss */ &&
+                (EnZf_FindPartner(this) == NULL)) {
                 Flags_SetSwitch(play, this->clearFlag);
                 func_800F5B58();
             } else {
@@ -2067,10 +2131,10 @@ void EnZf_Update(Actor* thisx, PlayState* play) {
             D_80B4A1B4 = this->actor.params;
             D_80B4A1B0 = 0;
 
-            if (this->actor.prev != NULL) {
-                ((EnZf*)this->actor.prev)->unk_3F4 = 90;
-            } else {
-                ((EnZf*)this->actor.next)->unk_3F4 = 90;
+            EnZf* partner = EnZf_FindPartner(this);
+
+            if (partner != NULL) {
+                partner->unk_3F4 = 90;
             }
         }
     }
@@ -2429,6 +2493,10 @@ s32 EnZf_DodgeRangedWaiting(PlayState* play, EnZf* this) {
 }
 
 void EnZf_Reset(void) {
-    D_80B4A1B0 = 0;
-    D_80B4A1B4 = 1;
+    s32 i;
+
+    for (i = 0; i < ARRAY_COUNT(gEnZfTurns); i++) {
+        gEnZfTagRequests[i] = 0;
+        gEnZfTurns[i] = 1;
+    }
 }

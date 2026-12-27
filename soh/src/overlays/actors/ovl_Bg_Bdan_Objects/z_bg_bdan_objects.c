@@ -172,6 +172,13 @@ void BgBdanObjects_Destroy(Actor* thisx, PlayState* play) {
     }
 }
 
+/** Everybody comes along to the fight and back up: the doors shut and the lift does not return. */
+static void BgBdanObjects_GatherPlayers(PlayState* play, Vec3f* spot, s16 yaw) {
+    Vec3f pos = *spot;
+
+    LocalMP_GatherAt(play, &pos, yaw);
+}
+
 void func_8086C054(BgBdanObjects* this, PlayState* play) {
     Player* player = GET_PLAYER(play);
 
@@ -183,6 +190,7 @@ void func_8086C054(BgBdanObjects* this, PlayState* play) {
             player->actor.world.pos.x = -1130.0f;
             player->actor.world.pos.y = -1025.0f;
             player->actor.world.pos.z = -3300.0f;
+            BgBdanObjects_GatherPlayers(play, &player->actor.world.pos, player->actor.shape.rot.y);
             func_800AA000(0.0f, 0xFF, 0x14, 0x96);
         }
     } else if (this->timer != 0) {
@@ -262,6 +270,7 @@ void func_8086C3D8(BgBdanObjects* this, PlayState* play) {
         player->actor.world.pos.z = -3500.0f;
         player->actor.shape.rot.y = 0x7530;
         player->actor.world.rot.y = player->actor.shape.rot.y;
+        BgBdanObjects_GatherPlayers(play, &player->actor.world.pos, player->actor.shape.rot.y);
         func_800AA000(0.0f, 0xFF, 0x1E, 0x96);
     } else {
         func_8002F974(&this->dyna.actor, NA_SE_EV_BUYOSTAND_FALL - SFX_FLAG);
@@ -326,9 +335,15 @@ void func_8086C6EC(BgBdanObjects* this, PlayState* play) {
 }
 
 void func_8086C76C(BgBdanObjects* this, PlayState* play) {
+    Vec3f spot;
+
     if (DynaPolyActor_IsPlayerOnTop(&this->dyna)) {
         if (this->dyna.actor.xzDistToPlayer < 120.0f) {
             this->actionFunc = func_8086C7D0;
+            // It goes up once and stays there, so nobody may miss it.
+            spot = this->dyna.actor.world.pos;
+            spot.y += 140.0f; // where they stand on it
+            BgBdanObjects_GatherPlayers(play, &spot, GET_PLAYER(play)->actor.shape.rot.y);
             OnePointCutscene_Init(play, 3090, -99, &this->dyna.actor, MAIN_CAM);
         }
     }
@@ -351,7 +366,9 @@ void func_8086C874(BgBdanObjects* this, PlayState* play) {
     if (this->timer != 0) {
         this->timer--;
     }
-    if (this->switchFlag == 0) {
+    if (LocalMP_WantsFollowCameras(play)) {
+        // Everybody's own camera follows them already; Player 1's is not to change because somebody else rides.
+    } else if (this->switchFlag == 0) {
         if (DynaPolyActor_IsPlayerOnTop(&this->dyna)) {
             this->cameraSetting = play->cameraPtrs[MAIN_CAM]->setting;
             Camera_ChangeSetting(play->cameraPtrs[MAIN_CAM], CAM_SET_NORMAL2);

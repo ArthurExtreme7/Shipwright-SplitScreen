@@ -60,12 +60,9 @@ void OceffStorm_Init(Actor* thisx, PlayState* play) {
 
 void OceffStorm_Destroy(Actor* thisx, PlayState* play) {
     OceffStorm* this = (OceffStorm*)thisx;
-    Player* player = GET_PLAYER(play);
 
     Magic_Reset(play);
-    if (gSaveContext.nayrusLoveTimer != 0) {
-        player->stateFlags3 |= PLAYER_STATE3_RESTORE_NAYRUS_LOVE;
-    }
+    Magic_RestoreNayrusLoveAfterSong(play);
 }
 
 void OceffStorm_DefaultAction(OceffStorm* this, PlayState* play) {
